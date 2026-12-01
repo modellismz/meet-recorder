@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, unit, compile
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fail early on a runner older than the deployment target
+        run: |
+          set -eu
+          major=$(sw_vers -productVersion | cut -d. -f1)
+          echo "runner macOS $major"
+          if [ "$major" -lt 15 ]; then
+            echo "::error::the deployment target is arm64-apple-macosx15.0 and the capture code uses captureMicrophone, both need the macOS 15 SDK."
+            exit 1
+          fi
+
+      - name: Typecheck the concatenated Swift sources
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/typecheck"
+          cat Main.swift App.swift Notes.swift API.swift MeetingDetection.swift Settings.swift \
+              Theme.swift DocumentFormatter.swift Startup.swift > "$RUNNER_TEMP/typecheck/main.swift"
+          xcrun swiftc -typecheck -sdk "$(xcrun --show-sdk-path --sdk macosx)" -swift-version 5 \
+            -target arm64-apple-macosx15.0 "$RUNNER_TEMP/typecheck/main.swift"
+
+      - name: Unit tests
+        env:
+          MIN_TESTS: "25"
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/unit.log"
+          count=$(grep -E '^Ran [0-9]+ tests' "$RUNNER_TEMP/unit.log" | awk '{print $2}')
+          echo "suite reported $count tests"
+          if [ "${count:-0}" -lt "$MIN_TESTS" ]; then
+            echo "::error::fewer than $MIN_TESTS tests ran, the suite is silently skipping again"
+            exit 1
+          fi
+          grep -q '^OK' "$RUNNER_TEMP/unit.log"
+
+      - name: Compile the pipeline modules
+        run: python3 -m py_compile mom_pipeline.py remote_api.py
+
+      - name: Assert the job never touches signing or keychain
+        run: python3 scripts/check-workflows.py
