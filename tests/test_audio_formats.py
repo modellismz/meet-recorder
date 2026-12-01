@@ -1,7 +1,13 @@
-"""Exercise the production AudioSink and mixer with synthetic Bluetooth/device PCM."""
+"""Exercise the production AudioSink and mixer against synthetic device PCM.
+
+Main.swift up to `final class Recorder:` is pure capture and mix code, so it compiles on its own
+and the harness below drives it. The rates and channel counts cover what Bluetooth headsets and
+system capture actually produce, which is where the mixer used to get the offsets wrong.
+"""
 from pathlib import Path
 import subprocess
 import tempfile
+import unittest
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "Main.swift").read_text().split("final class Recorder:", 1)[0]
@@ -54,11 +60,47 @@ Task {
 }
 RunLoop.main.run()
 '''
-with tempfile.TemporaryDirectory(prefix="meet-audio-formats-") as tmp:
-    test_dir = Path(tmp)
-    swift = test_dir / "main.swift"
-    binary = test_dir / "test-audio-formats"
-    swift.write_text(source + harness)
-    subprocess.run(["xcrun", "swiftc", str(swift), "-o", str(binary), "-framework", "Cocoa",
-                    "-framework", "AVFoundation", "-framework", "ScreenCaptureKit", "-framework", "CoreMedia"], check=True)
-    subprocess.run([str(binary), str(test_dir)], check=True)
+FRAMEWORKS = ['Cocoa', 'AVFoundation', 'ScreenCaptureKit', 'CoreMedia']
+
+
+class CaptureAndMix(unittest.TestCase):
+    output = ''
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory(prefix='meet-audio-formats-')
+        test_dir = Path(cls.dir.name)
+        swift, binary = test_dir / 'main.swift', test_dir / 'test-audio-formats'
+        swift.write_text(source + harness)
+        compile = subprocess.run(['xcrun', 'swiftc', str(swift), '-o', str(binary)]
+                                 + sum([['-framework', f] for f in FRAMEWORKS], []),
+                                 capture_output=True, text=True, timeout=600)
+        if compile.returncode:
+            cls.output = ''
+            cls.failure = f'the capture harness did not compile\n{compile.stderr[-2000:]}'
+            return
+        run = subprocess.run([str(binary), str(test_dir)], capture_output=True, text=True, timeout=600)
+        cls.output = run.stdout + run.stderr
+        cls.failure = None if run.returncode == 0 else f'harness exit {run.returncode}\n{cls.output[-2000:]}'
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def setUp(self):
+        if self.failure:
+            self.fail(self.failure)
+
+    def test_the_sink_writes_decodable_audio_at_every_device_rate(self):
+        for rate in (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000):
+            for channels in (1, 2):
+                self.assertIn(f'PASS decode {rate} Hz, {channels} channels', self.output,
+                              f'{rate} Hz {channels} channel capture is missing from the run')
+
+    def test_the_mix_lines_up_a_bluetooth_mic_with_stereo_system_audio(self):
+        self.assertIn('PASS mixed 16 kHz mono microphone + 48 kHz stereo system', self.output,
+                      'the microphone offset or the 48 kHz mono output regressed')
+
+
+if __name__ == '__main__':
+    unittest.main()
