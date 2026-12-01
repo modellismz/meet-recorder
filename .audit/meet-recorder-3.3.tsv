@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+2026-12-01T19:53:52Z	start	goal 3.3 armed, predicate is scripts/verify-goal.py not prose	user asked for a Claude Code style /goal run that keeps going until the app is clean	docs/GOAL-3.3.md, 10 issues opened	started, baseline PASS 4 FAIL 2 PENDING 11
+2026-12-01T19:53:52Z	frame	wrote the exit predicate as a rerunnable script with per-check timeouts	flawless is not checkable, and an unbounded check stalled 10 minutes on an unknown CLI flag that launches the GUI	scripts/verify-goal.py, 17 checks	baseline PASS 4 FAIL 2 PENDING 11
+2026-12-01T19:53:52Z	#10	predicate caught a live defect, running Generate MoM breaks the app's own code signature	build.sh:23 ships Python in Resources and the pipeline import writes __pycache__ into the sealed bundle	codesign --verify output, scripts/verify-goal.py P5 and P17	open, one-line env fix plus build.sh cleanup
