@@ -23,7 +23,7 @@ cp tokens.css "$APP/Contents/Resources/"
 cp mom_pipeline.py transcribe_local.py mom.schema.json remote_api.py "$APP/Contents/Resources/"
 if [[ -f assets/MeetRecorder.icns ]]; then cp assets/MeetRecorder.icns "$APP/Contents/Resources/"; fi
 if [[ -f assets/MeetRecorder-256.png ]]; then cp assets/MeetRecorder-256.png "$APP/Contents/Resources/MeetRecorder.png"; fi
-MEET_RUNTIME_DIR="$PWD" MEET_APP_DIR="$APP" .venv/bin/python - <<'PY'
+PYTHONDONTWRITEBYTECODE=1 MEET_RUNTIME_DIR="$PWD" MEET_APP_DIR="$APP" .venv/bin/python - <<'PY'
 import json,os,shutil
 from pathlib import Path
 p=Path(os.environ['MEET_RUNTIME_DIR'])
@@ -32,6 +32,8 @@ p=Path(os.environ['MEET_RUNTIME_DIR'])
     'codex':shutil.which('codex') or '', 'ffmpeg':shutil.which('ffmpeg') or ''
 },indent=2))
 PY
+# Nothing may appear inside the bundle after the seal, including Python byte code from a previous run.
+find "$APP" -name __pycache__ -prune -exec rm -rf {} +
 codesign --force --sign "$SIGNING_IDENTITY" --timestamp=none "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 codesign --verify -R "=identifier \"local.thaisight.meetrecorder\" and certificate leaf = H\"$SIGNING_IDENTITY\"" "$APP"

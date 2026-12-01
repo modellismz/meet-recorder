@@ -253,6 +253,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                              "--request-config-stdin"]
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        // Python writing byte code into Contents/Resources after signing breaks the bundle seal, so the child never writes it.
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         process.environment = environment; process.standardOutput = pipe; process.standardError = pipe; process.standardInput = input
         self.process = process; pipelineError = nil; minutes = nil; minutesText = nil
         phase = .generating; progress.doubleValue = 0; status.stringValue = "Starting transcription…"; refresh()
