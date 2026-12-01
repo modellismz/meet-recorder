@@ -1,0 +1,34 @@
+# Build output and local runtime
+__pycache__/
+*.pyc
+.DS_Store
+Meet Recorder.app/
+runtime.json
+.venv/
+models/
+.hallmark/
+
+# Generated verification output, recordings and transcriptions
+tests/artifacts/
+tests/saved-notes-3.0/
+backups/
+*.caf
+*.m4a
+*.mp3
+*.aiff
+*.wav
+*.aif
+
+# Signing material. The private key lives in the macOS login Keychain;
+# signing/ tracks only the public certificate and its SHA-1 fingerprint.
+*.p12
+*.key
+*.pkcs12
+
+# Local preferences or credentials someone drops next to the project
+.env
+*.env
+.mcp.json
+
+# Endpoint configuration with your gateway URL and model IDs (copy endpoints.example.json)
+endpoints.json

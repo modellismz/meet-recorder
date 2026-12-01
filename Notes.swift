@@ -1,0 +1,441 @@
+import Cocoa
+import CryptoKit
+
+struct MeetingNote: Codable {
+    var id: String
+    var title: String
+    var body: String
+    var created: Date
+    var updated: Date
+    var sourceText: String?
+    var audio: String?
+    var sourceHTML: String?
+    var mom: String?
+    var transcript: String?
+    var translation: String?
+    var transcriptFile: String?
+    var attendees: String?
+    var liveEntries: [LiveEntry]?
+}
+
+final class NotesStore {
+    let root: URL
+    private(set) var notes: [MeetingNote] = []
+    init(root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Meet Recorder/Notes")) throws {
+        self.root = root
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let urls = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        for url in urls where url.pathExtension == "json" {
+            // Never silently skip a damaged note and overwrite it later.
+            var note = try JSONDecoder().decode(MeetingNote.self, from: Data(contentsOf: url))
+            if note.sourceText != nil && note.mom == nil {
+                let backup = root.appendingPathComponent("Legacy-2.1")
+                try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+                let original = backup.appendingPathComponent(url.lastPathComponent)
+                if !FileManager.default.fileExists(atPath: original.path) { try FileManager.default.copyItem(at: url, to: original) }
+                note.mom = note.body; note.body = ""
+                try JSONEncoder().encode(note).write(to: url, options: .atomic)
+            }
+            notes.append(note)
+        }
+        sort()
+    }
+    private func sort() { notes.sort { $0.updated > $1.updated } }
+    func save(_ note: MeetingNote) throws {
+        let data = try JSONEncoder().encode(note)
+        try data.write(to: root.appendingPathComponent(note.id + ".json"), options: .atomic)
+        if let index = notes.firstIndex(where: { $0.id == note.id }) { notes[index] = note }
+        else { notes.append(note) }
+        sort()
+    }
+    @discardableResult func importMinutes(_ text: URL, audio: URL? = nil) throws -> String {
+        let canonical = text.standardizedFileURL.resolvingSymlinksInPath()
+        let id = SHA256.hash(data: Data(canonical.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        if notes.contains(where: { $0.id == id }) { return id }
+        let folder = canonical.deletingLastPathComponent()
+        let metadata = (try? JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("MoM.json")))) as? [String: Any]
+        let body = try String(contentsOf: canonical, encoding: .utf8)
+        let created = (try? canonical.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+        let title = metadata?["title"] as? String ?? body.components(separatedBy: .newlines).first(where: { !$0.isEmpty }) ?? "Meeting minutes"
+        let note = MeetingNote(id: id, title: title, body: "", created: created, updated: created,
+                               sourceText: canonical.path, audio: audio?.path ?? metadata?["source"] as? String,
+                               sourceHTML: folder.appendingPathComponent("MoM.html").path, mom: body)
+        try save(note)
+        return id
+    }
+    func importHistory(from recordings: URL) throws {
+        guard FileManager.default.fileExists(atPath: recordings.path) else { return }
+        for meeting in try FileManager.default.contentsOfDirectory(at: recordings, includingPropertiesForKeys: nil) {
+            let minutes = meeting.appendingPathComponent("Minutes")
+            guard FileManager.default.fileExists(atPath: minutes.path) else { continue }
+            for version in try FileManager.default.contentsOfDirectory(at: minutes, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                let text = version.appendingPathComponent("MoM.txt")
+                if FileManager.default.fileExists(atPath: text.path) {
+                    let id = try importMinutes(text, audio: meeting.appendingPathComponent("meeting.m4a"))
+                    let latest = minutes.appendingPathComponent("latest.json")
+                    if let data = try? Data(contentsOf: latest), let entry = try? JSONDecoder().decode([String: String].self, from: data),
+                       let path = entry["transcript"], FileManager.default.fileExists(atPath: path),
+                       var note = notes.first(where: { $0.id == id }), note.transcriptFile == nil {
+                        note.transcriptFile = path; try save(note)
+                    }
+                }
+            }
+        }
+    }
+    @discardableResult func newNote() throws -> String {
+        let note = MeetingNote(id: UUID().uuidString, title: "New meeting", body: "", created: Date(), updated: Date())
+        try save(note); return note.id
+    }
+}
+
+
+func notesSelfTest() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("meet-notes-test-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("MoM.txt"); try "Meeting source\nAction: review".write(to: source, atomically: true, encoding: .utf8)
+    let store = try NotesStore(root: root.appendingPathComponent("notes"))
+    let id = try store.importMinutes(source)
+    var edited = store.notes[0]; edited.title = "Edited title"; edited.body = "User changes"; try store.save(edited)
+    try store.importMinutes(source)
+    let reopened = try NotesStore(root: store.root)
+    guard reopened.notes.count == 1, reopened.notes[0].id == id, reopened.notes[0].body == "User changes",
+          try String(contentsOf: source, encoding: .utf8) == "Meeting source\nAction: review" else { throw RecorderError.message("Notes persistence/import failed") }
+    _ = try reopened.newNote()
+    guard try NotesStore(root: store.root).notes.count == 2 else { throw RecorderError.message("New note was not saved") }
+    print("PASS: imported once, persisted edits across reopening, retained original, saved standalone note")
+}
+
+final class NotesController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, NSComboBoxDelegate, NSWindowDelegate {
+    let store: NotesStore
+    weak var app: AppDelegate?
+    let search = NSSearchField()
+    let table = NSTableView()
+    let titleField = NSTextField()
+    let attendees = NSTextField()
+    let editor = NSTextView()
+    let message = NSTextField(labelWithString: "Saved on this Mac")
+    let meta = NSTextField(labelWithString: "")
+    let tabs = QuietTabs(labels: ["Notes", "Transcript", "MoM"], trackingMode: .selectOne, target: nil, action: nil)
+    let newButton = NSButton(title: "New meeting", target: nil, action: nil)
+    let live = NSButton(checkboxWithTitle: "Live translation", target: nil, action: nil)
+    let liveProvider = NSPopUpButton()
+    let targetLanguage = NSPopUpButton()
+    let provider = NSPopUpButton()
+    let model = NSComboBox()
+    let privacy = NSTextField(wrappingLabelWithString: "")
+    let sourceButton = NSButton(title: "Original MoM", target: nil, action: nil)
+    let listScroll = NSScrollView()
+    let contentScroll = NSScrollView()
+    var filtered: [MeetingNote] = []
+    var currentID: String?
+    var pendingSave: Timer?
+    var dirty = false
+    var loading = false
+    var activeTab = 0
+    var lastSelection = -1
+    var renderedPrefix = ""
+    let documentCaption = NSTextField(labelWithString: "")
+    let processingButton = NSButton(title: "Processing", target: nil, action: nil)
+    let processingPopover = NSPopover()
+    let moreButton = NSButton()
+    var current: MeetingNote? { store.notes.first { $0.id == currentID } }
+
+    init(store: NotesStore, app: AppDelegate) {
+        self.store = store; self.app = app
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "Meet Recorder"; window.minSize = NSSize(width: 960, height: 560)
+        window.appearance = NSAppearance(named: .darkAqua); window.backgroundColor = Theme.paper
+        window.isReleasedWhenClosed = false; window.delegate = self; window.titlebarAppearsTransparent = true
+        window.setFrameAutosaveName("MeetingWorkspace4")
+        let root = SurfaceView("paper"); window.contentView = root
+        let sidebarSurface = SurfaceView("sidebar"); sidebarSurface.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(sidebarSurface)
+        let brand = NSTextField(labelWithString: "Meet Recorder"); brand.font = Theme.font("display", size: 14); brand.textColor = Theme.ink
+        let icon = NSImageView(); icon.image = NSImage(named: NSImage.Name("NSApplicationIcon")); icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.translatesAutoresizingMaskIntoConstraints = false; icon.widthAnchor.constraint(equalToConstant: 24).isActive = true; icon.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let brandRow = NSStackView(views: [icon, brand]); brandRow.spacing = Theme.number("space-sm")
+        search.placeholderString = "Search meetings"; search.delegate = self; search.controlSize = .small; search.font = Theme.font("interface", size: 12)
+        newButton.target = self; newButton.action = #selector(addNote); Theme.button(newButton)
+        newButton.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil); newButton.imagePosition = .imageLeading
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("note")); table.addTableColumn(column)
+        table.headerView = nil; table.rowHeight = 72; table.intercellSpacing = NSSize(width: 0, height: 4); table.dataSource = self; table.delegate = self
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle; table.backgroundColor = .clear; table.selectionHighlightStyle = .regular
+        listScroll.documentView = table; listScroll.hasVerticalScroller = true; listScroll.drawsBackground = false
+        let sidebar = NSStackView(views: [brandRow, search, newButton, listScroll]); sidebar.orientation = .vertical; sidebar.alignment = .leading; sidebar.spacing = Theme.number("space-lg"); sidebar.translatesAutoresizingMaskIntoConstraints = false; sidebarSurface.addSubview(sidebar)
+        titleField.font = Theme.font("display", size: Theme.number("text-title")); titleField.textColor = Theme.ink; titleField.isBezeled = false; titleField.drawsBackground = false; titleField.delegate = self; titleField.placeholderString = "Meeting title"
+        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        meta.font = Theme.font("interface", size: 11); meta.textColor = Theme.muted
+        attendees.placeholderString = "Add attendees"; attendees.font = Theme.font("interface", size: 12); attendees.textColor = Theme.muted; attendees.isBezeled = false; attendees.drawsBackground = false; attendees.delegate = self; attendees.setAccessibilityLabel("Attendees")
+        app.settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings"); app.settings.bezelStyle = .accessoryBarAction; app.settings.contentTintColor = Theme.muted
+        app.settings.target = app; app.settings.action = #selector(AppDelegate.showSettings)
+        let top = NSStackView(views: [titleField, app.settings]); top.spacing = Theme.number("space-lg")
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        app.settings.translatesAutoresizingMaskIntoConstraints = false; app.settings.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        let metadata = NSStackView(views: [meta, attendees]); metadata.spacing = Theme.number("space-xl")
+        meta.setContentHuggingPriority(.required, for: .horizontal)
+        attendees.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        app.clock.font = Theme.font("mono", size: 12); app.clock.textColor = Theme.muted
+        Theme.button(app.record, primary: true); app.record.target = app; app.record.action = #selector(AppDelegate.toggleRecord)
+        app.record.translatesAutoresizingMaskIntoConstraints = false; app.record.widthAnchor.constraint(equalToConstant: 106).isActive = true
+        app.mic.state = .on; app.mic.font = Theme.font("interface", size: 12)
+        for meter in [app.systemMeter, app.micMeter] {
+            meter.levelIndicatorStyle = .continuousCapacity; meter.minValue = 0; meter.maxValue = 1; meter.warningValue = 0.85; meter.criticalValue = 0.98
+            meter.translatesAutoresizingMaskIntoConstraints = false; meter.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        }
+        live.target = self; live.action = #selector(optionsChanged); live.state = app.defaults.bool(forKey: "liveEnabled") ? .on : .off; live.font = Theme.font("interface", size: 12)
+        liveProvider.addItems(withTitles: ["OpenAI Realtime", "Gateway endpoint · 8s batches"]); liveProvider.selectItem(at: app.defaults.string(forKey: "liveProvider") == "gateway" ? 1 : 0); liveProvider.target = self; liveProvider.action = #selector(optionsChanged)
+        targetLanguage.addItems(withTitles: ["→ Thai", "→ English"]); targetLanguage.selectItem(at: app.defaults.string(forKey: "translationTarget") == "en" ? 1 : 0); targetLanguage.target = self; targetLanguage.action = #selector(optionsChanged)
+        provider.addItems(withTitles: Provider.available.map(\.rawValue)); provider.selectItem(withTitle: app.summaryProvider.rawValue); provider.target = self; provider.action = #selector(providerChanged)
+        model.isEditable = true; model.completes = true; model.usesDataSource = false; model.delegate = self; model.font = Theme.font("interface", size: 12); model.setAccessibilityLabel("MoM model")
+        model.translatesAutoresizingMaskIntoConstraints = false; model.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        let reloadModels = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh models")!, target: self, action: #selector(refreshModels)); reloadModels.bezelStyle = .accessoryBarAction
+        func caption(_ text: String) -> NSTextField { let value = NSTextField(labelWithString: text); value.font = Theme.font("display", size: 12); value.textColor = Theme.muted; return value }
+        let liveOptions = NSStackView(views: [liveProvider, targetLanguage]); liveOptions.spacing = 8
+        let modelOptions = NSStackView(views: [provider, reloadModels]); modelOptions.spacing = 8
+        let levels = NSStackView(views: [caption("System"), app.systemMeter, caption("Mic"), app.micMeter]); levels.spacing = 8
+        privacy.font = Theme.font("interface", size: 11); privacy.textColor = Theme.muted; privacy.maximumNumberOfLines = 4
+        let processing = NSStackView(views: [caption("Recording"), app.mic, levels, caption("Translation"), live, liveOptions, caption("Meeting minutes"), modelOptions, model, privacy]); processing.orientation = .vertical; processing.alignment = .leading; processing.spacing = 12; processing.edgeInsets = NSEdgeInsetsZero
+        processing.translatesAutoresizingMaskIntoConstraints = false
+        privacy.translatesAutoresizingMaskIntoConstraints = false; privacy.widthAnchor.constraint(equalToConstant: 344).isActive = true
+        let popoverController = NSViewController(); popoverController.view = SurfaceView("panel"); popoverController.view.addSubview(processing)
+        NSLayoutConstraint.activate([processing.leadingAnchor.constraint(equalTo: popoverController.view.leadingAnchor, constant: 20), processing.trailingAnchor.constraint(equalTo: popoverController.view.trailingAnchor, constant: -20), processing.topAnchor.constraint(equalTo: popoverController.view.topAnchor, constant: 20), processing.bottomAnchor.constraint(equalTo: popoverController.view.bottomAnchor, constant: -20), popoverController.view.widthAnchor.constraint(equalToConstant: 384)])
+        processingPopover.contentViewController = popoverController; processingPopover.behavior = .transient; processingPopover.contentSize = NSSize(width: 384, height: max(460, processing.fittingSize.height + 40))
+        processingButton.target = self; processingButton.action = #selector(showProcessing); processingButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil); processingButton.imagePosition = .imageLeading; processingButton.bezelStyle = .accessoryBarAction; processingButton.font = Theme.font("interface", size: 12); processingButton.contentTintColor = Theme.muted
+        tabs.selectedSegment = 0; tabs.target = self; tabs.action = #selector(tabChanged)
+        tabs.setWidth(72, forSegment: 0); tabs.setWidth(96, forSegment: 1); tabs.setWidth(68, forSegment: 2)
+        tabs.translatesAutoresizingMaskIntoConstraints = false; tabs.widthAnchor.constraint(equalToConstant: 236).isActive = true; tabs.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        app.copy.title = ""; app.copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy current document"); app.copy.bezelStyle = .accessoryBarAction; app.copy.contentTintColor = Theme.muted; app.copy.target = self; app.copy.action = #selector(copyNote); app.copy.toolTip = "Copy current document"
+        moreButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Meeting files"); moreButton.bezelStyle = .accessoryBarAction; moreButton.contentTintColor = Theme.muted; moreButton.target = self; moreButton.action = #selector(showFilesMenu)
+        let tabSpace = NSView(); tabSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let toolbar = NSStackView(views: [tabs, tabSpace, app.copy, moreButton, processingButton, app.clock, app.record]); toolbar.spacing = Theme.number("space-sm")
+        for iconButton in [app.copy, moreButton] { iconButton.translatesAutoresizingMaskIntoConstraints = false; iconButton.widthAnchor.constraint(equalToConstant: 28).isActive = true }
+        editor.isRichText = false; editor.font = Theme.font("body", size: Theme.number("text-body")); editor.textColor = Theme.ink; editor.textContainerInset = NSSize(width: 12, height: 20)
+        editor.drawsBackground = false; editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isVerticallyResizable = true; editor.isHorizontallyResizable = false; editor.autoresizingMask = [.width]; editor.textContainer?.widthTracksTextView = true; editor.allowsUndo = true; editor.delegate = self
+        editor.defaultParagraphStyle = DocumentFormatter.paragraph; editor.typingAttributes = DocumentFormatter.base; editor.minSize = .zero; editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        contentScroll.documentView = editor; contentScroll.hasVerticalScroller = true; contentScroll.drawsBackground = false
+        Theme.button(app.generate); app.generate.target = app; app.generate.action = #selector(AppDelegate.generateOrOpen)
+        Theme.button(app.cancel); app.cancel.target = app; app.cancel.action = #selector(AppDelegate.cancelGeneration); app.cancel.isHidden = true
+        app.choose.target = app; app.choose.action = #selector(AppDelegate.chooseRecording); app.reveal.target = app; app.reveal.action = #selector(AppDelegate.revealRecording)
+        sourceButton.target = self; sourceButton.action = #selector(openSource)
+        documentCaption.font = Theme.font("interface", size: 11); documentCaption.textColor = Theme.muted
+        let bodySpace = NSView(); bodySpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let documentTools = NSStackView(views: [documentCaption, bodySpace, app.generate, app.cancel]); documentTools.spacing = 8
+        app.progress.isIndeterminate = false; app.progress.minValue = 0; app.progress.maxValue = 1; app.progress.style = .bar; app.progress.isHidden = true
+        app.status.font = Theme.font("interface", size: 11); app.status.textColor = Theme.muted; app.status.maximumNumberOfLines = 2
+        message.font = Theme.font("interface", size: 10); message.textColor = Theme.muted
+        let footerSpace = NSView(); footerSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let footer = NSStackView(views: [app.status, footerSpace, message]); footer.spacing = 12
+        let separator = NSBox(); separator.boxType = .separator; separator.borderColor = Theme.color("rule")
+        let detail = NSStackView(views: [top, metadata, toolbar, separator, documentTools, contentScroll, app.progress, footer]); detail.orientation = .vertical; detail.alignment = .leading; detail.spacing = Theme.number("space-md"); detail.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(detail)
+        for view in [listScroll, contentScroll] { view.translatesAutoresizingMaskIntoConstraints = false }
+        NSLayoutConstraint.activate([
+            sidebarSurface.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebarSurface.topAnchor.constraint(equalTo: root.topAnchor), sidebarSurface.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebarSurface.widthAnchor.constraint(equalToConstant: 240),
+            sidebar.leadingAnchor.constraint(equalTo: sidebarSurface.leadingAnchor, constant: 16), sidebar.trailingAnchor.constraint(equalTo: sidebarSurface.trailingAnchor, constant: -16), sidebar.topAnchor.constraint(equalTo: sidebarSurface.topAnchor, constant: 24), sidebar.bottomAnchor.constraint(equalTo: sidebarSurface.bottomAnchor, constant: -20),
+            detail.leadingAnchor.constraint(equalTo: sidebarSurface.trailingAnchor, constant: 32), detail.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -32), detail.topAnchor.constraint(equalTo: root.topAnchor, constant: 24), detail.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            search.widthAnchor.constraint(equalTo: sidebar.widthAnchor), listScroll.widthAnchor.constraint(equalTo: sidebar.widthAnchor)
+        ])
+        for view in [top, metadata, toolbar, separator, documentTools, contentScroll, app.progress, footer] { view.translatesAutoresizingMaskIntoConstraints = false; view.widthAnchor.constraint(equalTo: detail.widthAnchor).isActive = true }
+        window.center(); refreshModelChoices(); reload(select: app.defaults.string(forKey: "lastNoteID")); updatePrivacy()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { MeetingRow() }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let note = filtered[row]
+        let title = NSTextField(labelWithString: note.title); title.font = Theme.font("display", size: 12); title.textColor = Theme.ink; title.lineBreakMode = .byTruncatingTail
+        let date = NSTextField(labelWithString: Theme.date(note)); date.font = Theme.font("interface", size: 10); date.textColor = Theme.muted
+        let preview = NSTextField(labelWithString: note.body.isEmpty ? (note.mom == nil ? "Meeting notes" : "Minutes ready") : note.body.replacingOccurrences(of: "\n", with: " "))
+        preview.font = Theme.font("interface", size: 10); preview.textColor = Theme.muted; preview.lineBreakMode = .byTruncatingTail
+        let stack = NSStackView(views: [title, date, preview]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 4; stack.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 8)
+        for label in [title, date, preview] { label.translatesAutoresizingMaskIntoConstraints = false; label.widthAnchor.constraint(lessThanOrEqualToConstant: 178).isActive = true }
+        return stack
+    }
+    func reload(select id: String? = nil) {
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seen = Set<String>()
+        let unique = store.notes.sorted { $0.created > $1.created }.filter { seen.insert($0.audio ?? $0.id).inserted }
+        filtered = unique.sorted { $0.updated > $1.updated }.filter { query.isEmpty || ($0.title + "\n" + $0.body + "\n" + ($0.mom ?? "") + "\n" + ($0.transcript ?? "")).localizedCaseInsensitiveContains(query) }
+        loading = true; table.reloadData()
+        let index = filtered.firstIndex(where: { $0.id == (id ?? currentID) }) ?? (filtered.isEmpty ? nil : 0)
+        if let index { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) } else { table.deselectAll(nil) }
+        loading = false; loadSelection()
+    }
+    func loadSelection() {
+        loading = true
+        let note = filtered.indices.contains(table.selectedRow) ? filtered[table.selectedRow] : nil
+        currentID = note?.id; app?.defaults.set(currentID, forKey: "lastNoteID")
+        titleField.stringValue = note?.title ?? ""; attendees.stringValue = note?.attendees ?? app?.defaults.string(forKey: "nameAliases") ?? ""
+        titleField.isEnabled = note != nil; attendees.isEnabled = note != nil
+        meta.stringValue = note.map { Theme.date($0) } ?? "Your meeting workspace"
+        if let audio = note?.audio { app?.select(URL(fileURLWithPath: audio)) } else { app?.selected = nil; app?.minutes = nil; app?.minutesText = nil; app?.refresh() }
+        if let path = note?.transcriptFile, let text = try? String(contentsOfFile: path, encoding: .utf8), note?.transcript == nil {
+            if var updated = note { updated.transcript = text; try? store.save(updated) }
+        }
+        renderBody(); editor.undoManager?.removeAllActions(); dirty = false
+        sourceButton.isEnabled = note?.sourceHTML.map { FileManager.default.fileExists(atPath: $0) } ?? false
+        message.stringValue = note == nil ? (search.stringValue.isEmpty ? "Create a meeting to start taking notes" : "No matching meetings") : "Saved locally"
+        loading = false
+    }
+    func renderBody() {
+        let note = current
+        let formatted: FormattedDocument
+        if activeTab == 0 { formatted = DocumentFormatter.plain(note?.body ?? "") }
+        else if activeTab == 1 { formatted = DocumentFormatter.transcript(note?.transcript ?? "", translation: note?.translation ?? "") }
+        else { formatted = DocumentFormatter.minutes(note?.mom ?? "Generate meeting minutes when your recording is ready.", title: note?.title ?? "") }
+        renderedPrefix = formatted.prefix
+        editor.textStorage?.setAttributedString(formatted.text); editor.typingAttributes = DocumentFormatter.base
+        editor.isEditable = note != nil && (activeTab == 0 || (activeTab == 2 && note?.mom != nil))
+        editor.setAccessibilityLabel(["Meeting notes", "Meeting transcript", "Meeting minutes"][activeTab])
+        documentCaption.stringValue = ["Your notes", "Transcript", "Draft · review before sharing"][activeTab]
+        app?.generate.isHidden = activeTab != 2 && note?.mom != nil
+    }
+    @objc func showProcessing() {
+        if processingPopover.isShown { processingPopover.performClose(nil) }
+        else { processingPopover.show(relativeTo: processingButton.bounds, of: processingButton, preferredEdge: .minY) }
+    }
+    @objc func showFilesMenu() {
+        guard let app else { return }
+        let menu = NSMenu()
+        let choose = menu.addItem(withTitle: "Choose audio…", action: #selector(AppDelegate.chooseRecording), keyEquivalent: ""); choose.target = app; choose.isEnabled = !app.isBusy
+        let reveal = menu.addItem(withTitle: "Show recording in Finder", action: #selector(AppDelegate.revealRecording), keyEquivalent: ""); reveal.target = app; reveal.isEnabled = app.reveal.isEnabled
+        let original = menu.addItem(withTitle: "Open original MoM", action: #selector(openSource), keyEquivalent: ""); original.target = self; original.isEnabled = sourceButton.isEnabled
+        menu.autoenablesItems = false
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.height), in: moreButton)
+    }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { loading || (app?.isBusy != true && flush()) }
+    func tableViewSelectionDidChange(_ notification: Notification) { if !loading { loadSelection() } }
+    func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSSearchField === search { if flush() { reload() } }
+        else if notification.object as? NSComboBox === model { app?.defaults.set(model.stringValue, forKey: "model." + (app?.summaryProvider.account ?? "OpenAI")) }
+        else { changed() }
+    }
+    func comboBoxSelectionDidChange(_ notification: Notification) {
+        guard let app else { return }; app.defaults.set(model.stringValue, forKey: "model." + app.summaryProvider.account)
+    }
+    func textDidChange(_ notification: Notification) { changed() }
+    func changed() {
+        guard !loading, currentID != nil else { return }
+        dirty = true; message.stringValue = "Saving…"; pendingSave?.invalidate()
+        pendingSave = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in _ = self?.flush() }
+    }
+    @discardableResult func flush() -> Bool {
+        pendingSave?.invalidate(); pendingSave = nil
+        guard dirty, var note = current else { return true }
+        note.title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if note.title.isEmpty { note.title = "New meeting" }
+        note.attendees = attendees.stringValue
+        if activeTab == 0 { note.body = editor.string } else if activeTab == 2 { note.mom = renderedPrefix + editor.string }
+        note.updated = Date()
+        do {
+            try store.save(note); dirty = false; message.stringValue = "Saved"
+            if let index = filtered.firstIndex(where: { $0.id == note.id }) {
+                filtered[index] = note
+                if let row = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSStackView, let title = row.arrangedSubviews.first as? NSTextField { title.stringValue = note.title }
+            }
+            return true
+        } catch { message.stringValue = "Could not save · " + error.localizedDescription; return false }
+    }
+    @objc func tabChanged() {
+        if flush() { activeTab = tabs.selectedSegment; loading = true; renderBody(); editor.undoManager?.removeAllActions(); loading = false }
+        else { tabs.selectedSegment = activeTab }
+    }
+    @objc func addNote() {
+        guard app?.isBusy != true, flush() else { return }
+        do { let id = try store.newNote(); search.stringValue = ""; activeTab = 0; tabs.selectedSegment = 0; reload(select: id); window?.makeFirstResponder(titleField); titleField.selectText(nil) }
+        catch { app?.showError(error) }
+    }
+    func ensureRecordingNote() throws -> String {
+        guard flush() else { throw RecorderError.message("Save the current note before recording.") }
+        if current == nil || current?.audio != nil { let id = try store.newNote(); search.stringValue = ""; activeTab = 0; tabs.selectedSegment = 0; reload(select: id) }
+        guard let currentID else { throw RecorderError.message("Could not create a meeting note.") }; return currentID
+    }
+    func attachAudio(_ audio: URL, to id: String) throws {
+        _ = flush(); guard var note = store.notes.first(where: { $0.id == id }) else { return }
+        note.audio = audio.path; note.updated = Date(); try store.save(note); reload(select: id)
+    }
+    func attachMinutes(text: URL, html: URL, transcript: URL?, to id: String) throws {
+        guard flush(), var note = store.notes.first(where: { $0.id == id }) else { throw RecorderError.message("Could not update the meeting note.") }
+        note.mom = try String(contentsOf: text, encoding: .utf8); note.sourceText = text.path; note.sourceHTML = html.path; note.transcriptFile = transcript?.path
+        if let transcript { note.transcript = try String(contentsOf: transcript, encoding: .utf8) }
+        note.updated = Date(); try store.save(note)
+        activeTab = 2; tabs.selectedSegment = 2; reload(select: id)
+    }
+    func updateLive(_ entries: [LiveEntry], for id: String) {
+        guard flush(), var note = store.notes.first(where: { $0.id == id }) else { return }
+        note.liveEntries = entries
+        let sorted = entries.sorted { $0.seconds < $1.seconds }
+        func line(_ entry: LiveEntry, text: String) -> String { let seconds = Int(entry.seconds); return String(format: "[%02d:%02d] %@\n%@", seconds / 60, seconds % 60, entry.speaker, text) }
+        if note.transcriptFile == nil { note.transcript = sorted.filter { !$0.original.isEmpty }.map { line($0, text: $0.original) }.joined(separator: "\n\n") }
+        note.translation = sorted.filter { !$0.translated.isEmpty }.map { line($0, text: $0.translated) }.joined(separator: "\n\n")
+        do { try store.save(note) } catch { message.stringValue = "Live text could not be saved: " + error.localizedDescription }
+        if activeTab == 1 && currentID == id { loading = true; renderBody(); loading = false; editor.scrollToEndOfDocument(nil) }
+    }
+    @objc func copyNote() {
+        guard flush(), let note = current else { return }
+        let text = activeTab == 1 ? (note.transcript ?? "") + ((note.translation ?? "").isEmpty ? "" : "\n\nTranslation\n" + (note.translation ?? "")) : editor.string
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.title + "\n\n" + text, forType: .string)
+        message.stringValue = "Copied"
+    }
+    @objc func openSource() { if let path = current?.sourceHTML { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } }
+    @objc func optionsChanged() {
+        guard let app else { return }
+        app.defaults.set(live.state == .on, forKey: "liveEnabled"); app.defaults.set(liveProvider.indexOfSelectedItem == 1 ? "gateway" : "openai", forKey: "liveProvider")
+        app.defaults.set(targetLanguage.indexOfSelectedItem == 0 ? "th" : "en", forKey: "translationTarget"); updatePrivacy()
+    }
+    func updatePrivacy() {
+        guard let app else { return }
+        let asr = app.defaults.string(forKey: "asrProvider") ?? "gateway"
+        if live.state == .on { privacy.stringValue = liveProvider.indexOfSelectedItem == 0 ? "Live audio → OpenAI · translation appears in Transcript" : "Live audio → the gateway endpoint · captions arrive in ~8-second batches" }
+        else { privacy.stringValue = asr == "local" ? "Live translation off · audio stays on this Mac; transcription runs after recording" : "Live translation off · selected ASR receives audio only when you generate MoM" }
+        let fallsBack = (app.defaults.object(forKey: "fallbackOpenAI") as? Bool ?? true) && asr != "local" && app.summaryProvider != .openai
+        privacy.stringValue += " · MoM text → " + app.summaryProvider.rawValue + (fallsBack ? " · OpenAI fallback is on" : "")
+        processingButton.title = live.state == .on ? (targetLanguage.indexOfSelectedItem == 0 ? "Live · Thai" : "Live · English") : "Processing"
+        liveProvider.isEnabled = live.state == .on && !app.isBusy; targetLanguage.isEnabled = liveProvider.isEnabled
+    }
+    @objc func providerChanged() {
+        guard let app else { return }
+        app.summaryProvider = Provider(rawValue: provider.titleOfSelectedItem ?? "Codex") ?? .codex
+        app.defaults.set(app.summaryProvider.rawValue, forKey: "summaryProvider"); refreshModelChoices(); updatePrivacy()
+    }
+    func refreshModelChoices() {
+        guard let app else { return }
+        let selected = app.summaryProvider
+        let configured = [Endpoints.shared.model("llm", selected)].filter { !$0.isEmpty }
+        let choices = app.defaults.stringArray(forKey: "models." + selected.account) ?? (selected == .gateway ? configured : configured + ["gpt-4.1-mini", "gpt-4o-mini"])
+        // Model IDs are deployment-specific, so the configured model is always offered on top of the filtered catalog.
+        let nonText = ["embedding", "asr", "whisper", "transcribe", "tts", "realtime", "audio", "image", "ocr", "speech", "stt"]
+        var options = choices.filter { !nonText.contains(where: $0.lowercased().contains) }
+        if let configuredModel = configured.first, !options.contains(configuredModel) { options.insert(configuredModel, at: 0) }
+        model.removeAllItems(); model.addItems(withObjectValues: options)
+        model.stringValue = app.defaults.string(forKey: "model." + selected.account) ?? (selected == .openai ? "gpt-4.1-mini" : Endpoints.shared.model("llm", selected))
+        model.isEnabled = selected != .codex && !app.isBusy; model.isHidden = selected == .codex
+    }
+    @objc func refreshModels() {
+        guard let app, app.summaryProvider != .codex else { return }
+        let selected = app.summaryProvider; app.status.stringValue = "Loading models from \(selected.rawValue)…"
+        Task { @MainActor in
+            do { let models = try await APIClient.shared.models(selected); app.defaults.set(models, forKey: "models." + selected.account); refreshModelChoices(); app.status.stringValue = "\(models.count) models available from \(selected.rawValue)" }
+            catch { app.showError(error) }
+        }
+    }
+    func setBusy(_ busy: Bool) {
+        newButton.isEnabled = !busy; search.isEnabled = !busy; provider.isEnabled = !busy; model.isEnabled = !busy && app?.summaryProvider != .codex
+        live.isEnabled = !busy; updatePrivacy()
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { if flush() { app?.enterBackground() }; return false }
+}
+
+final class LiveCollector {
+    weak var workspace: NotesController?
+    let noteID: String
+    var entries: [String: LiveEntry] = [:]
+    var timer: Timer?
+    init(workspace: NotesController, noteID: String) { self.workspace = workspace; self.noteID = noteID }
+    func receive(_ entry: LiveEntry) {
+        entries[entry.id] = entry
+        if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) { [weak self] _ in self?.flush() } }
+    }
+    func flush() { timer?.invalidate(); timer = nil; workspace?.updateLive(Array(entries.values), for: noteID) }
+}

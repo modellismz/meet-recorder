@@ -1,0 +1,23 @@
+rate,channels,bitrate,result
+8000,1,16000,PASS rate=8000.0 channels=1 frames=8000
+8000,2,32000,PASS rate=8000.0 channels=2 frames=8000
+11025,1,22050,PASS rate=11025.0 channels=1 frames=11025
+11025,2,44100,PASS rate=11025.0 channels=2 frames=11025
+12000,1,24000,PASS rate=12000.0 channels=1 frames=12000
+12000,2,48000,PASS rate=12000.0 channels=2 frames=12000
+16000,1,32000,PASS rate=16000.0 channels=1 frames=16000
+16000,2,64000,PASS rate=16000.0 channels=2 frames=16000
+22050,1,44100,PASS rate=22050.0 channels=1 frames=22050
+22050,2,88200,PASS rate=22050.0 channels=2 frames=22050
+24000,1,48000,PASS rate=24000.0 channels=1 frames=24000
+24000,2,96000,PASS rate=24000.0 channels=2 frames=24000
+32000,1,64000,PASS rate=32000.0 channels=1 frames=32000
+32000,2,96000,PASS rate=32000.0 channels=2 frames=32000
+44100,1,64000,PASS rate=44100.0 channels=1 frames=44100
+44100,2,96000,PASS rate=44100.0 channels=2 frames=44100
+48000,1,64000,PASS rate=48000.0 channels=1 frames=48000
+48000,2,96000,PASS rate=48000.0 channels=2 frames=48000
+88200,1,64000,FAIL rate=88200.0 channels=1 error=Error Domain=com.apple.coreaudio.avfaudio Code=-66567 "(null)" UserInfo={failed call=ExtAudioFileWrite(_impl->_extAudioFile, buffer.frameLength, buffer.audioBufferList)}
+88200,2,96000,FAIL rate=88200.0 channels=2 error=Error Domain=com.apple.coreaudio.avfaudio Code=-50 "(null)" UserInfo={failed call=ExtAudioFileWrite(_impl->_extAudioFile, buffer.frameLength, buffer.audioBufferList)}
+96000,1,64000,FAIL rate=96000.0 channels=1 error=Error Domain=com.apple.coreaudio.avfaudio Code=-66567 "(null)" UserInfo={failed call=ExtAudioFileWrite(_impl->_extAudioFile, buffer.frameLength, buffer.audioBufferList)}
+96000,2,96000,FAIL rate=96000.0 channels=2 error=Error Domain=com.apple.coreaudio.avfaudio Code=-50 "(null)" UserInfo={failed call=ExtAudioFileWrite(_impl->_extAudioFile, buffer.frameLength, buffer.audioBufferList)}

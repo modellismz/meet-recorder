@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-12",
+  "version": "2.1.0 (5)",
+  "signing": {
+    "same_designated_requirement_across_changed_executable": true,
+    "private_key": "login Keychain; no private key in project",
+    "permission_migration": "Old ad-hoc grant removed and certificate-signed app re-added via System Settings; owner authenticated",
+    "post_update_capture": "15.829333 seconds AAC mono, no permission reset after update"
+  },
+  "notes": {
+    "existing_versions_imported": 2,
+    "gui_edit_save_quit_reopen": true,
+    "original_title_restored_after_test": true,
+    "original_body_unchanged": true,
+    "search_body_keyword_and_empty_results": true,
+    "standalone_note_persistence_and_deduplication": "PASS: --notes-self-test"
+  },
+  "audio_self_test": "PASS: compressed mono/stereo sources, mixing, offset, 1.5s duration",
+  "baseline_recording": "Meeting-2026-11-12T07-17-42Z-F4A1 (7.360s)",
+  "after_update_recording": "Meeting-2026-11-12T07-19-21Z-634A (15.829333s)",
+  "final_state": "App idle; Meeting Notes open; no recording running"
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>MeetRecorder</string>
+<key>CFBundleIdentifier</key><string>local.thaisight.meetrecorder</string>
+<key>CFBundleName</key><string>Meet Recorder</string>
+<key>CFBundleDisplayName</key><string>Meet Recorder</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleShortVersionString</key><string>3.2.0</string>
+<key>CFBundleIconFile</key><string>MeetRecorder.icns</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Record your voice together with meeting audio to prepare meeting minutes. Recordings are saved on this Mac; transcription and minutes use the provider you select.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Capture meeting sound from this Mac. No screen video is saved.</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>

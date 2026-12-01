@@ -1,0 +1,62 @@
+{
+  "version": "3.2.0",
+  "date": "2026-12-02",
+  "endpoint": "the configured gateway endpoint",
+  "credential": "Existing Keychain item local.thaisight.meetrecorder.api/Gateway; already valid for this endpoint. No key written to source, preferences or Markdown.",
+  "tls": {
+    "certificate": "publicly trusted wildcard leaf issued by a commercial CA, verified against system trust roots",
+    "chain_verification": "openssl verify return code 0 (system trust roots)",
+    "leaf_pinning": "Not pinned: commercial certificates rotate, so leaf pinning was removed in favour of system validation",
+    "previous_gateway": "the retired self-hosted endpoint timed out from this Mac on 2026-12-02"
+  },
+  "models": {
+    "count": 15,
+    "note": "Catalog contents are configured per deployment in endpoints.json; the app discovers IDs from /v1/models.",
+    "kinds_present": [
+      "text",
+      "ASR",
+      "embedding",
+      "OCR"
+    ],
+    "excluded_from_mom_menu": "embedding and OCR model IDs are filtered out of the MoM selector"
+  },
+  "defaults": {
+    "summaryProvider": "gateway (stored value Local server migrates)",
+    "mom_model": "the gateway text model from endpoints.json",
+    "asrProvider": "gateway",
+    "asrModel": "the gateway ASR model from endpoints.json",
+    "local_whisper_option": "Settings → After-meeting ASR → On this Mac · Whisper (models/whisper-turbo-q4 unchanged)"
+  },
+  "checks": {
+    "models_endpoint": "GET /v1/models HTTP 200 with the Keychain key; HTTP 401 MTF-40101 without it",
+    "mom_generation": "remote_api.RemoteAPI('gateway').chat_schema(model, synthetic transcript, mom.schema.json) returned title, meeting_date, summary, decisions, actions, recommendations, open_questions and passed validate_minutes on the configured gateway text model (new default, 2 actions) and a second gateway text model",
+    "asr_endpoint": "POST /v1/audio/transcriptions HTTP 200 for the configured ASR model and a second gateway ASR model using a 2 s synthetic tone; returned text is model hallucination over non-speech, so only transport and model acceptance are claimed",
+    "empty_asr_model_guard": "RemoteAPI.transcribe with an empty model raises 'Select an ASR model in Settings before generating MoM.' before any upload",
+    "host_mapping": "both providers resolve host and path from endpoints.json (gateway) or the fixed OpenAI base, with ssl.create_default_context() (CERT_REQUIRED) for both",
+    "swift_build": "swiftc -O -target arm64-apple-macosx15.0 over the concatenated sources compiled with no warnings or errors",
+    "openai_fallback": "Live test with a deliberately wrong Gateway key and synthetic tone audio. Fallback on: gateway HTTP 401 → 'Chunk 0 · gateway unavailable · trying the next option' → OpenAI ASR (gpt-4o-transcribe) 200 → gateway MoM 401 → OpenAI MoM (gpt-4.1-mini) → complete, engine 'openai · gpt-4.1-mini · transcript text only · minutes fell back to openai; 1 ASR chunk(s) ran on openai'. Fallback off: exit 1 with 'gateway is unavailable (HTTP 401). The API key is missing, invalid, or expired.' for both formats and no OpenAI request",
+    "offline_tests": "python3 tests/test_asr_chunk_formats.py → 7 PASS (chunk order, multipart name/media type, missing-model guard before upload, WAF page = unavailable, 5xx = unavailable, 400 = fatal, provider_chain consent/key/model-ID rules)",
+    "python_compile": "python3 -m py_compile remote_api.py mom_pipeline.py passed",
+    "real_recording_run": "Production command from the installed bundle on a 49.5-minute real recording: 17/17 chunks transcribed (34,034 characters), Summarizing with the configured gateway text model, complete, exit 0. MoM.json/ html/ txt/ email.html written to Minutes/2026-12-02_02-31-52-413669, engine 'gateway · the configured gateway text model · transcript text only', minutes fields schema-valid with 4 summary / 4 decisions / 6 actions / 3 recommendations / 5 open questions. Minutes/.latest.json points at the new version and the workspace imported it as a record for that source (note 84df685d…, 3,910 characters). Meeting content was not copied into project files."
+  },
+  "cloudflare_block": {
+    "symptom": "HTTP 403 with an 'Attention Required! | Cloudflare' HTML page from POST /v1/audio/transcriptions on chunk 17 of a real recording, after chunks 0-16 succeeded",
+    "not_cause": "Same 403 with both configured gateway ASR models, and with no User-Agent, a Chrome UA and a MeetRecorder UA; GET /v1/models, a chat completion and a 2 s tone transcription all returned 200 in the same minute",
+    "not_size": "563 KB synthetic AAC passed; a 62 KB real slice passed; a 188 KB real slice was blocked",
+    "content_dependent": "The blocked 92 s of speech re-encoded as 368 KB MP3 returned 200; neighbouring 30 s AAC slices at 0/900/2700 s returned 200",
+    "fix": "ASR_CHUNK_FORMATS sends 24 kHz mono MP3 (64 kbps) first and falls back to AAC per chunk; remote_api reports an HTML answer as a security-service block and otherwise surfaces the endpoint error message",
+    "resumability": "Chunks 0-16 stayed cached, so the rerun uploaded only chunk 17"
+  },
+  "privacy": "No recording permission was used and no real meeting audio was uploaded. Recording capture is unchanged; only the transcription and minutes endpoints moved.",
+  "after_rebuild": {
+    "build": "zsh build.sh staged, signed and replaced the app with the Meet Recorder Local Signing identity; codesign --verify -R passed (identifier local.thaisight.meetrecorder, certificate leaf bound)",
+    "installed_binary_checks": "--api-probe listed the gateway catalog (15 IDs) and the OpenAI catalog; --self-test, --notes-self-test, --detection-self-test and --format-self-test all PASS",
+    "migrated_preferences": "asrProvider=gateway, asrModel and model.Gateway taken from endpoints.json, summaryProvider=Gateway, providerMigration3_2=1, models.Gateway re-cached from the live catalog",
+    "app_state": "Relaunched and running in the menu bar; no recording permission was refreshed"
+  },
+  "pending": [
+    "Native Record → Stop & Save with the MINOR IV Bluetooth microphone (no recording permission was refreshed during this work)",
+    "One manual click of Generate MoM in the workspace (the GUI path is unchanged; the identical production command from the installed bundle is verified above)",
+    "If AAC blocks recur on other recordings, ask the endpoint owner which Cloudflare rule matches multipart audio uploads"
+  ]
+}

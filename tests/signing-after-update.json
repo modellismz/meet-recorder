@@ -1,0 +1,6 @@
+{
+  "requirement": "designated => identifier \"local.thaisight.meetrecorder\" and certificate leaf = H\"c15a3e32f581c221d65abde27e027a081e724b64\"",
+  "executable_sha256": "d29e6937be5ca2929b92e31333fa127cc6e95c1b67b908c6e28a4cedd51a1d49",
+  "same_requirement": true,
+  "different_executable": true
+}

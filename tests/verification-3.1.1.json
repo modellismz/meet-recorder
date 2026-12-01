@@ -1,0 +1,59 @@
+{
+  "version": "3.1.1",
+  "date": "2026-11-13",
+  "recording": "~/Music/Meet Recordings/Meeting-2026-11-13T02-57-18Z-4579",
+  "native_capture": "ScreenCaptureKit; existing permissions; MINOR IV Bluetooth microphone; live translation off",
+  "files": {
+    "microphone.caf": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "aac",
+          "sample_rate": "16000",
+          "channels": 1
+        }
+      ],
+      "format": {
+        "duration": "9.560000"
+      },
+      "size_bytes": 53116,
+      "decode_ok": true
+    },
+    "system.caf": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "aac",
+          "sample_rate": "48000",
+          "channels": 2
+        }
+      ],
+      "format": {
+        "duration": "9.600000"
+      },
+      "size_bytes": 103871,
+      "decode_ok": true
+    },
+    "meeting.m4a": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "aac",
+          "sample_rate": "48000",
+          "channels": 1
+        }
+      ],
+      "format": {
+        "duration": "9.706667"
+      },
+      "size_bytes": 70884,
+      "decode_ok": true
+    }
+  },
+  "designated_requirement": "identifier \"local.thaisight.meetrecorder\" and certificate leaf = H\"c15a3e32f581c221d65abde27e027a081e724b64\"",
+  "ui_result": "Record \u2192 continued beyond seven seconds \u2192 Stop & Save \u2192 Recording saved \u00b7 generate MoM when ready",
+  "regression": "18 mono/stereo formats from 8 to 48 kHz decoded; 16 kHz mic + 48 kHz system mix/offset passed; existing --self-test passed"
+}

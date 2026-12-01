@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-12",
+  "version": "3.1.0",
+  "startup": "macOS SMAppService.mainApp Enabled; startInMenuBar=true",
+  "background": "Workspace closed through native UI; exactly one MeetRecorder process remains running",
+  "foreground": "Reopening the running menu-bar app displayed the workspace successfully",
+  "formatting": "Bundled formatter self-test passed: Thai/emoji ranges, time gutter/grouping, lossless MoM metadata-prefix round-trip",
+  "source_integrity": "7 source/note files match pre-redesign SHA-256",
+  "visual_review": [
+    "Transcript paragraphs and separate times observed",
+    "MoM headings and owner formatting observed",
+    "Processing popover retains microphone, translation and model selectors",
+    "Meeting-files menu retains choose/reveal/original actions",
+    "Native tabs underline, hover and keyboard focus; immediate feedback, no decorative animation"
+  ],
+  "signing_requirement_unchanged": true,
+  "full_logout_or_reboot_performed": false
+}
