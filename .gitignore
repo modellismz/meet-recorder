@@ -32,3 +32,6 @@ backups/
 
 # Endpoint configuration with your gateway URL and model IDs (copy endpoints.example.json)
 endpoints.json
+
+__pycache__/
+.audit/*.bak
