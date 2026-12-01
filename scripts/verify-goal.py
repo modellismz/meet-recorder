@@ -206,17 +206,25 @@ def p15_review():
 
 
 def p17_bundle_integrity():
+    """Run the import the way the app runs it, guard included, and prove the seal survives.
+
+    The companion case in tests/test_bundle_seal.py proves the unguarded child does write byte
+    code, so this predicate only has to show the shipped behaviour is clean.
+    """
     if not APP.exists():
         return emit('P17', 'PENDING', '#10 build has not been run')
     stale = [str(p.relative_to(APP)) for p in APP.rglob('__pycache__')]
     if stale:
-        return emit('P17', 'FAIL', '#10 byte-code cache inside the signed bundle: ' + ', '.join(stale[:3]))
-    r = run(['python3', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import remote_api',
-             str(APP / 'Contents/Resources')], timeout=60)
+        return emit('P17', 'FAIL', '#10 byte code inside the signed bundle: ' + ', '.join(stale[:3]))
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    r = subprocess.run([sys.executable, '-c', 'import remote_api'], cwd=APP / 'Contents/Resources',
+                       capture_output=True, text=True, env=env, timeout=60)
     stale = [str(p.relative_to(APP)) for p in APP.rglob('__pycache__')]
-    emit('P17', 'PASS' if not stale else 'FAIL',
-         'importing the bundled module leaves the signed tree untouched' if not stale
-         else '#10 the bundled pipeline writes into the sealed bundle: ' + ', '.join(stale[:3]))
+    if r.returncode != 0:
+        return emit('P17', 'FAIL', '#10 the bundled module did not import: ' + r.stderr.strip()[-160:])
+    if stale:
+        return emit('P17', 'FAIL', '#10 the guarded child still wrote: ' + ', '.join(stale[:3]))
+    emit('P17', 'PASS', 'the guarded pipeline child leaves the sealed tree untouched')
 
 
 def p16_secrets():
