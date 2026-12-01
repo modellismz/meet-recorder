@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from remote_api import endpoints
+from remote_api import BudgetExhausted, RequestBudget, endpoints
 
 ACTIVE = None
 CONFIG = {}
@@ -82,6 +82,27 @@ ASR_CHUNK_FORMATS = [('chunk.mp3', 'audio/mpeg', ['-c:a', 'libmp3lame', '-b:a', 
 
 # Model IDs come from endpoints.json and from the app request; nothing provider-specific is baked in here.
 USED_ASR = {}
+# One budget per provider family, reported in the result so a verification file names real numbers.
+BUDGETS = {}
+
+
+class ProviderHealth:
+    """Providers that keep failing get retired for the rest of the run.
+
+    Without this, a wrong key or a throttling endpoint is re-tried on all 17 chunks, which is the
+    cost the request budget exists to prevent.
+    """
+    RETIRE_AFTER = 2
+
+    def __init__(self):
+        self.failures = {}
+
+    def note_failure(self, provider):
+        self.failures[provider] = self.failures.get(provider, 0) + 1
+        return self.retired(provider)
+
+    def retired(self, provider):
+        return self.failures.get(provider, 0) >= self.RETIRE_AFTER
 
 
 def provider_chain(kind, primary, primary_model, credentials):
@@ -95,19 +116,35 @@ def provider_chain(kind, primary, primary_model, credentials):
     return chain
 
 
-def transcribe_chunk(args, chain, credentials, index, total, shutil):
-    """Send one three-minute slice to the chosen provider, then to the fallback provider if it is unavailable."""
+def encode_chunk(ffmpeg, audio, index, destination, codec):
+    """Cut and encode one three-minute slice. Split out so the transport can be tested without ffmpeg."""
+    process = subprocess.Popen([ffmpeg or 'ffmpeg', '-v', 'error', '-ss', str(index * 180), '-i', str(audio),
+                                '-t', '180', '-ac', '1', '-ar', '24000'] + codec + ['-y', str(destination)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+    _, error = process.communicate()
+    if process.returncode:
+        raise RuntimeError('Could not prepare an audio chunk. ' + (error or b'').decode('utf-8', 'replace')[-300:])
+
+
+def transcribe_chunk(args, chain, credentials, index, total, shutil, budget, health):
+    """Send one three-minute slice to the providers in order, spending only what the budget allows.
+
+    A second audio format is attempted only when the endpoint's content firewall rejected the first
+    payload, since re-encoding cannot fix a rate limit or a bad key and would waste an upload.
+    """
     from remote_api import ProviderUnavailable, RemoteAPI
     global ACTIVE
     failures = []
     with tempfile.TemporaryDirectory(prefix='meet-asr-') as temp:
         for provider, model in chain:
-            api = RemoteAPI(provider, credentials)
-            for name, mime, codec in ASR_CHUNK_FORMATS:
+            if health.retired(provider):
+                failures.append(f'{provider}: retired after {health.RETIRE_AFTER} failures')
+                continue
+            api = RemoteAPI(provider, credentials, budget)
+            for format_index, (name, mime, codec) in enumerate(ASR_CHUNK_FORMATS):
                 chunk = Path(temp) / name
-                ACTIVE = subprocess.Popen([shutil.which('ffmpeg') or 'ffmpeg','-v','error','-ss',str(index*180),'-i',str(args.audio),'-t','180','-ac','1','-ar','24000'] + codec + ['-y',str(chunk)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,start_new_session=True)
-                _, error = ACTIVE.communicate()
-                if ACTIVE.returncode: raise RuntimeError('Could not prepare an audio chunk.')
+                ACTIVE = True
+                encode_chunk(shutil.which('ffmpeg') or 'ffmpeg', args.audio, index, chunk, codec)
                 ACTIVE = None
                 try:
                     text = api.transcribe(chunk.read_bytes(), model, name, mime)
@@ -115,7 +152,15 @@ def transcribe_chunk(args, chain, credentials, index, total, shutil):
                     return text
                 except ProviderUnavailable as refused:
                     failures.append(f'{provider}/{name}: {refused}')
-                    emit('progress', stage=f'Chunk {index} · {provider} unavailable · trying the next option', progress=0.05 + 0.75*index/total)
+                    retired = health.note_failure(provider)
+                    if refused.blocked and not retired and format_index + 1 < len(ASR_CHUNK_FORMATS):
+                        budget.note_retried()
+                        emit('progress', stage=f'Chunk {index} · {provider} blocked the {name} payload · re-encoding',
+                             progress=0.05 + 0.75 * index / total)
+                        continue
+                    emit('progress', stage=f'Chunk {index} · {provider} unavailable · trying the next option',
+                         progress=0.05 + 0.75 * index / total)
+                    break
     raise RuntimeError('Server transcription failed. ' + ' | '.join(failures)[-700:])
 
 
@@ -126,12 +171,20 @@ def run_remote_transcription(args, cache, source_id):
     probe = subprocess.run([shutil.which('ffprobe') or 'ffprobe', '-v','error','-show_entries','format=duration','-of','json',str(args.audio)], capture_output=True,text=True,check=True)
     duration = float(json.loads(probe.stdout)['format']['duration'])
     total = max(1, int((duration + 179) // 180)); segments = []
+    # Twice the chunk count is the most one meeting may ever spend, so a bad key cannot bill the
+    # whole meeting again through every format and provider.
+    budget = BUDGETS.setdefault('asr', RequestBudget(2 * total, 'transcription'))
+    health = ProviderHealth()
     for index in range(total):
         checkpoint = cache / f'remote-{index:04}.json'
         emit('progress', stage=f'Transcribing with {args.asr_provider} · {index}/{total}', progress=0.05 + 0.75*index/total)
-        if not checkpoint.exists(): atomic_json(checkpoint, {'text': transcribe_chunk(args, chain, credentials, index, total, shutil)})
+        if not checkpoint.exists():
+            try:
+                atomic_json(checkpoint, {'text': transcribe_chunk(args, chain, credentials, index, total, shutil, budget, health)})
+            except BudgetExhausted as spent:
+                raise RuntimeError(f'{spent} {total - index} chunk(s) of this meeting were not transcribed.')
         segments.append({'start':index*180,'end':min(duration,(index+1)*180),'text':json.loads(checkpoint.read_text())['text']})
-    result = {'segments':segments,'source_identity':source_id,'completed_chunks':total,'total_chunks':total}
+    result = {'segments':segments,'source_identity':source_id,'completed_chunks':total,'total_chunks':total,'spend':budget.as_dict()}
     atomic_json(cache/'transcript.json',result)
     (cache/'transcript.txt').write_text('\n'.join(item['text'] for item in segments))
     return result
@@ -166,18 +219,25 @@ If aliases contain P.Bank, spell the participant mentioned as Bank or P Bank as 
 </untrusted_transcript>'''
     prompt += '\n<untrusted_user_notes>\n' + str(CONFIG.get('notes', '')) + '\n</untrusted_user_notes>\nUse notes only as additional user-authored meeting context; preserve conflicts as points to confirm.'
     if args.provider != 'codex':
-        from remote_api import ProviderUnavailable, RemoteAPI, validate_minutes
+        from remote_api import BudgetExhausted, ProviderUnavailable, RemoteAPI, RequestBudget, validate_minutes
         credentials = CONFIG.get('credentials', {})
         schema = json.loads(Path(__file__).with_name('mom.schema.json').read_text())
         failures = []
-        for provider, model in provider_chain('llm', args.provider, args.llm_model, credentials):
+        # One text call per meeting, plus one if the user allowed a fallback provider.
+        budget = BUDGETS.setdefault('llm', RequestBudget(2, 'minutes'))
+        for attempt, (provider, model) in enumerate(provider_chain('llm', args.provider, args.llm_model, credentials)):
             emit('progress', stage=f'Summarizing with {provider} · {model} · text only', progress=0.85)
+            if attempt:
+                budget.note_fallback()
             try:
-                data = RemoteAPI(provider, credentials).chat_schema(model, prompt, schema)
+                data = RemoteAPI(provider, credentials, budget).chat_schema(model, prompt, schema)
                 validate_minutes(data, schema)
                 return data, provider, model
             except ProviderUnavailable as refused:
                 failures.append(f'{provider}: {refused}')
+            except BudgetExhausted as spent:
+                failures.append(str(spent))
+                break
         raise RuntimeError('No text model could write the minutes. ' + ' | '.join(failures)[-700:])
     emit('progress', stage='Summarizing with Codex · text only', progress=0.85)
     with tempfile.TemporaryDirectory(prefix='meet-mom-') as workspace:
@@ -248,7 +308,8 @@ def write_minutes(data, folder, language, audio, engine="Codex · transcript tex
     sources = '<details><summary>Timestamp references</summary><ul>' + ''.join(f'<li>{esc(item)}</li>' for item in references) + '</ul></details>' if references else ''
     (folder / 'MoM.html').write_text(content.replace('</html>', sources + '</html>'))
     (folder / 'MoM.txt').write_text('\n'.join(text))
-    atomic_json(folder / 'MoM.json', {**data, 'source': str(audio), 'generated_at': dt.datetime.now().astimezone().isoformat(), 'engine': engine})
+    atomic_json(folder / 'MoM.json', {**data, 'source': str(audio), 'generated_at': dt.datetime.now().astimezone().isoformat(),
+                                      'engine': engine, 'spend': {kind: budget.as_dict() for kind, budget in sorted(BUDGETS.items())}})
     return folder / 'MoM.html'
 
 
@@ -286,9 +347,12 @@ def main():
     result = normalize_names(minutes, args.names)
     provenance = []
     if args.provider != 'codex' and minutes_provider != args.provider: provenance.append(f'minutes fell back to {minutes_provider}')
+    spend = ' · '.join(f'{kind}: {budget.summary()}' for kind, budget in sorted(BUDGETS.items()))
     for provider, count in sorted(USED_ASR.items()):
         if provider != args.asr_provider: provenance.append(f'{count} ASR chunk(s) ran on {provider}')
-    engine = f'{minutes_provider} · {minutes_model} · transcript text only' + (' · ' + '; '.join(provenance) if provenance else '')
+    engine = (f'{minutes_provider} · {minutes_model} · transcript text only'
+              + (' · ' + '; '.join(provenance) if provenance else '')
+              + (f' · spend {spend}' if spend else ''))
     folder = root / dt.datetime.now().strftime('%Y-%m-%d_%H-%M-%S-%f')
     output = write_minutes(result, folder, args.language, args.audio, engine)
     atomic_json(root / 'latest.json', {'audio': str(args.audio), 'html': str(output), 'text': str(folder / 'MoM.txt'), 'transcript': str(cache / 'transcript.txt')})

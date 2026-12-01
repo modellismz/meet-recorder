@@ -1,6 +1,7 @@
 """Small provider client. Credentials arrive through stdin, never through argv/files."""
 import http.client
 import json
+import time
 import os
 import socket
 import ssl
@@ -30,11 +31,81 @@ def endpoints():
 UNAVAILABLE_STATUS = frozenset({401, 403, 408, 425, 429})
 
 class ProviderUnavailable(RuntimeError):
-    """The provider could not serve this request; another provider may be tried."""
+    """The provider could not serve this request; another provider may be tried.
+
+    blocked marks the endpoint's content firewall rejecting the payload, which is the only failure
+    worth re-encoding the same audio for.
+    """
+    def __init__(self, message, blocked=False):
+        super().__init__(message)
+        self.blocked = blocked
+
+
+class BudgetExhausted(RuntimeError):
+    """The run spent its requests, so carrying on would bill the user for a meeting twice."""
+
+
+class RequestBudget:
+    """One run's network spend, with the wait rules a rate limit needs.
+
+    A 49 minute meeting is 17 chunks, and each chunk has two audio formats and up to two providers,
+    so an unguarded wrong key reaches 68 uploads of roughly 1.4 MB before the run gives up. The cap
+    is the caller's, normally twice the chunk count, and the waits stay bounded so a throttling
+    server cannot stretch one meeting over an hour.
+    """
+    MAX_WAIT_SECONDS = 60
+    MAX_WAITS = 2
+
+    def __init__(self, max_requests, label='request set', sleep=time.sleep):
+        self.max_requests, self.label, self.sleep = max_requests, label, sleep
+        self.requests = self.uploads = self.blocked = self.retried = self.waits = self.fallbacks = 0
+        self.waited_seconds = 0
+
+    def spend(self, upload=False):
+        if self.requests >= self.max_requests:
+            raise BudgetExhausted(f'{self.label} stopped after {self.requests} requests, its budget of '
+                                  f'{self.max_requests}. Check the API key and endpoint before retrying.')
+        self.requests += 1
+        if upload:
+            self.uploads += 1
+
+    def rate_limited(self, seconds):
+        """Wait as the server asks, at most twice per run. False means give up instead of waiting."""
+        if self.waits >= self.MAX_WAITS:
+            return False
+        self.waits += 1
+        delay = max(0, min(int(seconds or 0), self.MAX_WAIT_SECONDS))
+        self.waited_seconds += delay
+        if delay:
+            self.sleep(delay)
+        return True
+
+    def note_blocked(self):
+        self.blocked += 1
+
+    def note_retried(self):
+        self.retried += 1
+
+    def note_fallback(self):
+        self.fallbacks += 1
+
+    def summary(self):
+        return (f'uploads {self.uploads}/{self.max_requests}, requests {self.requests}, '
+                f'blocked {self.blocked}, retried {self.retried}, waits {self.waits} for '
+                f'{self.waited_seconds}s, fallbacks {self.fallbacks}')
+
+    def as_dict(self):
+        return {'uploads': self.uploads, 'requests': self.requests, 'blocked': self.blocked,
+                'retried': self.retried, 'waits': self.waits, 'waitedSeconds': self.waited_seconds,
+                'fallbacks': self.fallbacks, 'budget': self.max_requests}
+
+
+UNLIMITED = RequestBudget(10 ** 6)
 
 class RemoteAPI:
-    def __init__(self, provider, credentials):
+    def __init__(self, provider, credentials, budget=None):
         self.provider = provider
+        self.budget = budget or UNLIMITED
         self.key = credentials.get('Gateway' if provider == 'gateway' else 'OpenAI', '')
         url = urlparse((endpoints()[0].get(provider) or ''))
         if provider == 'gateway' and not url.netloc: raise RuntimeError(MISSING_ENDPOINT)
@@ -47,16 +118,24 @@ class RemoteAPI:
         try:
             # Explicit connect verifies the certificate before sending credentials.
             connection.connect()
+            self.budget.spend(upload=content_type.startswith('multipart'))
             connection.request('POST', self.prefix + path, body=body, headers={'Authorization': 'Bearer ' + self.key, 'Content-Type': content_type})
             response = connection.getresponse(); data = response.read()
             if not 200 <= response.status < 300:
                 text = data.decode('utf-8', 'replace')
                 # A WAF in front of the endpoint answers with an HTML block page instead of API JSON.
-                if text.lstrip().startswith('<'): raise ProviderUnavailable(f'{self.provider} was blocked by the endpoint\'s security service (HTTP {response.status}).')
+                if text.lstrip().startswith('<'):
+                    self.budget.note_blocked()
+                    raise ProviderUnavailable(f'{self.provider} was blocked by the endpoint\'s security service (HTTP {response.status}).', blocked=True)
                 try: detail = ((json.loads(data).get('error') or {}).get('message') or '')
                 except (json.JSONDecodeError, AttributeError): detail = ''
                 detail = detail or 'Check model, credits and endpoint support.'
                 if response.status in UNAVAILABLE_STATUS or response.status >= 500:
+                    if response.status == 429:
+                        # Honour the server's own wait, but never more than twice in a run.
+                        wait = getattr(response, 'getheader', lambda _name: None)('Retry-After')
+                        if not self.budget.rate_limited(wait):
+                            detail += ' Rate limit wait budget spent, stopping this run.'
                     raise ProviderUnavailable(f'{self.provider} is unavailable (HTTP {response.status}). {detail}')
                 raise RuntimeError(f'{self.provider} API returned HTTP {response.status}. {detail}')
             return json.loads(data)
