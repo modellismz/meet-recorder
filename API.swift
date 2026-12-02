@@ -32,15 +32,53 @@ enum Secrets {
 // ~/Library/Application Support/Meet Recorder/endpoints.json (see endpoints.example.json).
 struct Endpoints {
     static let shared = Endpoints()
-    static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Meet Recorder/endpoints.json")
-    static let missingText = "No endpoint is configured. Copy endpoints.example.json to ~/Library/Application Support/Meet Recorder/endpoints.json and set the gateway URL and model IDs."
+    // MEET_ENDPOINTS lets the tests point the app at a fixture; remote_api.py honours the same name.
+    static let file = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_ENDPOINTS"]
+        ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].path
+        + "/Meet Recorder/endpoints.json")
+    static var missingText: String {
+        "No endpoint is configured. Copy endpoints.example.json to \(file.path), set the gateway URL and the model IDs, then restart Meet Recorder."
+    }
+    /// The file is read once, when this struct is first used. Nothing re-reads it, so an edit needs a
+    /// restart and the UI has to say so instead of leaving the user to discover it.
+    static let restartNotice = "The endpoint file is read once when the app starts, so restart Meet Recorder after editing it."
     private let root: [String: Any]
     private init() { root = (try? Data(contentsOf: Self.file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:] }
-    var gatewayBase: String? { (root["gateway"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// Present-but-example is worse than absent. `Provider.configured` answers true for any non-empty
+    /// string, so a copied template would make the app believe it has a gateway, and the first-launch
+    /// migration would store "your-gateway.example.test" as a model ID. So placeholders read as absent.
+    static func usable(_ value: String?) -> Bool {
+        guard let value else { return false }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.isEmpty { return false }
+        for marker in ["example", ".test", "your-", "<", "changeme", "placeholder"] where text.contains(marker) { return false }
+        return true
+    }
+    static var gatewayConfigured: Bool { usable(Endpoints.shared.raw("gateway")) }
+    func raw(_ key: String) -> String? { root[key] as? String }
+    var gatewayBase: String? { Self.usable(raw("gateway")) ? raw("gateway") : nil }
     func model(_ kind: String, _ provider: Provider) -> String {
+        guard provider != .gateway || Self.gatewayConfigured else { return "" }
         let section = (root["models"] as? [String: Any])?[kind] as? [String: String]
-        return section?[provider == .gateway ? "gateway" : "openai"] ?? ""
+        let value = section?[provider == .gateway ? "gateway" : "openai"] ?? ""
+        return provider == .gateway && !Self.usable(value) ? "" : value
+    }
+    /// What the configuration currently resolves to, for the CLI and the tests. Nothing here guesses:
+    /// it reports the same answers the app acts on.
+    static func summary(defaults: UserDefaults) -> Data {
+        let configured = gatewayConfigured
+        let payload: [String: Any] = [
+            "endpointFile": file.path, "endpointFileExists": FileManager.default.fileExists(atPath: file.path),
+            "gatewayConfigured": configured,
+            "afterMeetingASRDefault": configured ? "gateway" : "local",
+            "notice": configured ? "" : missingText,
+            "restartNotice": restartNotice,
+            "gatewayASRModelStored": configured && usable(Endpoints.shared.model("asr", .gateway)),
+            "gatewayTextModelStored": configured && usable(Endpoints.shared.model("llm", .gateway)),
+            "providerChoiceStored": configured,
+        ]
+        return (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted])) ?? Data()
     }
 }
 
@@ -413,4 +451,10 @@ final class GatewayLiveTranslation: @unchecked Sendable {
     let original = entries.values.map(\.original).joined(); let translated = entries.values.map(\.translated).joined()
     guard liveError == nil, !original.isEmpty, translated.unicodeScalars.contains(where: { (0x0E00...0x0E7F).contains($0.value) }) else { throw RecorderError.message(liveError ?? "Realtime translation did not return source and Thai text.") }
     print("PASS: OpenAI Realtime source + Thai translation · " + translated)
+}
+
+extension Collection {
+    /// Reading a popup's index has to survive the list having one fewer row, which is what happens
+    /// when no gateway is configured.
+    subscript(safe index: Index) -> Element? { indices.contains(index) ? self[index] : nil }
 }

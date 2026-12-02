@@ -7,6 +7,9 @@ final class SettingsController: NSWindowController {
     let language = NSPopUpButton()
     let spoken = NSPopUpButton()
     let asrProvider = NSPopUpButton()
+    // Which stored value each row of the ASR popup means. The gateway row only exists when a gateway
+    // is configured, so the titles and the keys are built together rather than counted by position.
+    var asrKeys = ["local", "gateway", "openai"]
     let asrModel = NSComboBox()
     let gatewayASR = NSComboBox()
     let boost = NSPopUpButton()
@@ -24,8 +27,10 @@ final class SettingsController: NSWindowController {
         aliases.stringValue = defaults.string(forKey: "nameAliases") ?? "Model, P.Bank"; aliases.placeholderString = "Default attendee names / aliases"
         language.addItems(withTitles: ["English", "Thai"]); language.selectItem(withTitle: defaults.string(forKey: "outputLanguage") ?? "English")
         spoken.addItems(withTitles: ["Auto detect", "Thai", "English"]); let source = defaults.string(forKey: "sourceLanguage") ?? "auto"; spoken.selectItem(at: source == "th" ? 1 : source == "en" ? 2 : 0)
-        asrProvider.addItems(withTitles: ["On this Mac · Whisper", "Gateway endpoint", "OpenAI"])
-        let asr = defaults.string(forKey: "asrProvider") ?? "gateway"; asrProvider.selectItem(at: asr == "gateway" ? 1 : asr == "openai" ? 2 : 0)
+        let asrTitles = ["local": "On this Mac · Whisper", "gateway": "Gateway endpoint", "openai": "OpenAI"]
+        asrKeys = ["local"] + (Endpoints.gatewayConfigured ? ["gateway"] : []) + ["openai"]
+        asrProvider.addItems(withTitles: asrKeys.compactMap { asrTitles[$0] })
+        asrProvider.selectItem(at: asrKeys.firstIndex(of: app.afterMeetingASR) ?? 0)
         asrProvider.target = self; asrProvider.action = #selector(asrChanged)
         asrModel.isEditable = true; asrModel.completes = true; asrModel.setAccessibilityLabel("Post-meeting ASR model")
         gatewayASR.isEditable = true; gatewayASR.completes = true; gatewayASR.setAccessibilityLabel("Server live ASR model")
@@ -55,7 +60,12 @@ final class SettingsController: NSWindowController {
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 24), stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -24), stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: 24)])
         for view in [caption, general, openaiKey, gatewayKey, feedback] { view.translatesAutoresizingMaskIntoConstraints = false; view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         aliases.translatesAutoresizingMaskIntoConstraints = false; aliases.widthAnchor.constraint(equalToConstant: 300).isActive = true
-        window.center(); asrChanged()
+        window.center()
+        // Say what is missing, and that a restart is needed, instead of leaving a choice in the list
+        // that cannot work. There is deliberately no "create the file for me" button: writing a
+        // template would make Provider.configured true for placeholder values.
+        if !Endpoints.gatewayConfigured { feedback.stringValue = Endpoints.missingText + " " + Endpoints.restartNotice }
+        asrChanged()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     // Model IDs give the only hint, so the configured ASR model is always offered even when its name says nothing.
@@ -69,13 +79,14 @@ final class SettingsController: NSWindowController {
         guard let app else { return }
         let provider = asrProvider.indexOfSelectedItem
         let gatewayASRModel = Endpoints.shared.model("asr", .gateway)
-        let choices = provider == 1 ? Self.asrChoices(app.defaults.stringArray(forKey: "models.Gateway"), gatewayASRModel)
+        let choices = asrKeys[safe: provider] == "gateway" ? Self.asrChoices(app.defaults.stringArray(forKey: "models.Gateway"), gatewayASRModel)
             : (app.defaults.stringArray(forKey: "models.OpenAI")?.filter(Self.isASR) ?? ["gpt-4o-transcribe", "gpt-4o-mini-transcribe"])
         asrModel.removeAllItems(); asrModel.addItems(withObjectValues: choices)
-        let key = ["local", "gateway", "openai"][provider]
-        let savedProvider = app.defaults.string(forKey: "asrProvider") ?? "gateway"
+        let key = asrKeys[safe: provider] ?? "local"
+        let savedProvider = app.afterMeetingASR
         // Each provider keeps its own ASR model so the OpenAI fallback never sends a gateway model ID.
-        asrModel.stringValue = app.defaults.string(forKey: "asrModel." + key) ?? (savedProvider == key ? app.defaults.string(forKey: "asrModel") : nil) ?? (provider == 1 ? gatewayASRModel : provider == 2 ? "gpt-4o-transcribe" : "whisper-turbo-q4")
+        asrModel.stringValue = app.defaults.string(forKey: "asrModel." + key) ?? (savedProvider == key ? app.defaults.string(forKey: "asrModel") : nil)
+            ?? (key == "gateway" ? gatewayASRModel : key == "openai" ? "gpt-4o-transcribe" : "whisper-turbo-q4")
         asrModel.isEnabled = provider != 0
     }
     @discardableResult func persist() -> Bool {
@@ -85,7 +96,7 @@ final class SettingsController: NSWindowController {
             if !gatewayKey.stringValue.isEmpty { try Secrets.save(gatewayKey.stringValue, account: "Gateway"); gatewayKey.stringValue = "" }
             app.defaults.set(aliases.stringValue, forKey: "nameAliases"); app.defaults.set(language.titleOfSelectedItem, forKey: "outputLanguage")
             app.defaults.set(["auto","th","en"][spoken.indexOfSelectedItem], forKey: "sourceLanguage"); app.defaults.set(boost.indexOfSelectedItem * 3, forKey: "micBoost")
-            let asrKey = ["local","gateway","openai"][asrProvider.indexOfSelectedItem]
+            let asrKey = asrKeys[safe: asrProvider.indexOfSelectedItem] ?? "local"
             app.defaults.set(asrKey, forKey: "asrProvider"); app.defaults.set(asrModel.stringValue, forKey: "asrModel"); app.defaults.set(asrModel.stringValue, forKey: "asrModel." + asrKey)
             app.defaults.set(gatewayASR.stringValue, forKey: "gatewayASRModel"); app.defaults.set(fallbackOpenAI.state == .on, forKey: "fallbackOpenAI")
             if app.defaults.bool(forKey: "meetingReminders") != (reminders.state == .on) {
