@@ -218,6 +218,12 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     var askSegments: [MeetingQnA.Segment] = []
     var askAnchors = "text"
     var askNoteID: String?
+    let boardToggle = NSSegmentedControl(labels: ["Meetings", "Actions"], trackingMode: .selectOne, target: nil, action: nil)
+    let boardScroll = NSScrollView()
+    let boardStack = NSStackView()
+    let boardFilter = NSTextField()
+    var boardData: ActionBoard?
+    var boardMode = false
     let askInvitation = "Ask one question about this meeting.\n\nEvery claim in an answer has to appear in the transcript, and each one names the window it came from. Where the gateway transcribed the audio, that window is about three minutes wide, because that is how the audio was sliced."
     let newButton = NSButton(title: "New meeting", target: nil, action: nil)
     let live = NSButton(checkboxWithTitle: "Live translation", target: nil, action: nil)
@@ -264,7 +270,9 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         table.headerView = nil; table.rowHeight = 72; table.intercellSpacing = NSSize(width: 0, height: 4); table.dataSource = self; table.delegate = self
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle; table.backgroundColor = .clear; table.selectionHighlightStyle = .regular
         listScroll.documentView = table; listScroll.hasVerticalScroller = true; listScroll.drawsBackground = false
-        let sidebar = NSStackView(views: [brandRow, search, newButton, listScroll]); sidebar.orientation = .vertical; sidebar.alignment = .leading; sidebar.spacing = Theme.number("space-lg"); sidebar.translatesAutoresizingMaskIntoConstraints = false; sidebarSurface.addSubview(sidebar)
+        boardToggle.selectedSegment = 0; boardToggle.target = self; boardToggle.action = #selector(boardModeChanged)
+        boardToggle.font = Theme.font("interface", size: 11); boardToggle.setAccessibilityLabel("Show meetings or the action board")
+        let sidebar = NSStackView(views: [brandRow, boardToggle, search, newButton, listScroll]); sidebar.orientation = .vertical; sidebar.alignment = .leading; sidebar.spacing = Theme.number("space-lg"); sidebar.translatesAutoresizingMaskIntoConstraints = false; sidebarSurface.addSubview(sidebar)
         titleField.font = Theme.font("display", size: Theme.number("text-title")); titleField.textColor = Theme.ink; titleField.isBezeled = false; titleField.drawsBackground = false; titleField.delegate = self; titleField.placeholderString = "Meeting title"
         titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         meta.font = Theme.font("interface", size: 11); meta.textColor = Theme.muted
@@ -328,7 +336,25 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         askField.translatesAutoresizingMaskIntoConstraints = false; askField.widthAnchor.constraint(equalToConstant: 320).isActive = true
         Theme.button(askButton); askButton.target = self; askButton.action = #selector(askForQuestion); askButton.toolTip = "Ask one question about this meeting"
         askField.isHidden = true; askButton.isHidden = true
-        let documentTools = NSStackView(views: [documentCaption, bodySpace, askField, askButton, app.generate, app.cancel]); documentTools.spacing = 8
+        boardFilter.placeholderString = "Filter actions"
+        boardFilter.font = Theme.font("interface", size: 12); boardFilter.delegate = self
+        boardFilter.setAccessibilityLabel("Filter the action board")
+        boardFilter.translatesAutoresizingMaskIntoConstraints = false; boardFilter.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        boardFilter.isHidden = true
+        let documentTools = NSStackView(views: [documentCaption, bodySpace, askField, askButton, boardFilter, app.generate, app.cancel]); documentTools.spacing = 8
+        boardStack.orientation = .vertical; boardStack.alignment = .leading; boardStack.spacing = 10
+        boardStack.edgeInsets = NSEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
+        boardStack.translatesAutoresizingMaskIntoConstraints = false
+        let boardCanvas = FlippedBoardCanvas(); boardCanvas.addSubview(boardStack)
+        NSLayoutConstraint.activate([
+            boardStack.leadingAnchor.constraint(equalTo: boardCanvas.leadingAnchor),
+            boardStack.trailingAnchor.constraint(equalTo: boardCanvas.trailingAnchor),
+            boardStack.topAnchor.constraint(equalTo: boardCanvas.topAnchor),
+            boardStack.bottomAnchor.constraint(equalTo: boardCanvas.bottomAnchor),
+            boardCanvas.widthAnchor.constraint(equalTo: contentScroll.widthAnchor)
+        ])
+        boardScroll.documentView = boardCanvas; boardScroll.hasVerticalScroller = true; boardScroll.drawsBackground = false
+        boardScroll.isHidden = true
         app.progress.isIndeterminate = false; app.progress.minValue = 0; app.progress.maxValue = 1; app.progress.style = .bar; app.progress.isHidden = true
         app.status.font = Theme.font("interface", size: 11); app.status.textColor = Theme.muted; app.status.maximumNumberOfLines = 2
         message.font = Theme.font("interface", size: 10); message.textColor = Theme.muted
@@ -365,6 +391,8 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         let unique = store.notes.sorted { $0.created > $1.created }.filter { seen.insert($0.audio ?? $0.id).inserted }
         filtered = unique.sorted { $0.updated > $1.updated }.filter { query.isEmpty || ($0.title + "\n" + $0.body + "\n" + ($0.mom ?? "") + "\n" + (store.transcriptText($0) ?? "")).localizedCaseInsensitiveContains(query) }
         loading = true; table.reloadData()
+        boardData = ActionBoardLoader.load(store.notes)
+        if boardMode { rebuildBoard() }
         let index = filtered.firstIndex(where: { $0.id == (id ?? currentID) }) ?? (filtered.isEmpty ? nil : 0)
         if let index { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) } else { table.deselectAll(nil) }
         loading = false; loadSelection()
@@ -398,6 +426,81 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         askField.isHidden = activeTab != 3; askButton.isHidden = activeTab != 3 || note == nil
         app?.generate.isHidden = activeTab != 2 && note?.mom != nil
     }
+    /// The board reads every meeting's structured minutes, so it is cross-meeting and does not
+    /// belong to the selected row. Swapping the document view keeps one layout instead of a second
+    /// window that could disagree with the first about what is on the board.
+    @objc func boardModeChanged() {
+        boardMode = boardToggle.selectedSegment == 1
+        contentScroll.documentView = boardMode ? boardScroll : editor
+        boardScroll.isHidden = !boardMode
+        boardFilter.isHidden = !boardMode
+        editor.isHidden = boardMode
+        documentCaption.stringValue = boardMode ? "Actions · read from each meeting's structured minutes" : "Your notes"
+        if boardMode { rebuildBoard() } else { renderBody() }
+    }
+
+    func rebuildBoard() {
+        let query = boardFilter.stringValue
+        let board = ActionBoardLoader.filter(boardData ?? ActionBoardLoader.load(store.notes), query)
+        boardStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if board.total == 0 {
+            let empty = NSTextField(labelWithString: query.isEmpty
+                ? "No structured actions yet. Generate meeting minutes to get them."
+                : "No actions match “\(query)”")
+            empty.font = Theme.font("interface", size: 12); empty.textColor = Theme.muted
+            boardStack.addArrangedSubview(empty)
+        }
+        for group in board.groups {
+            let heading = NSTextField(labelWithString: group.owner == ActionBoardLoader.unassigned
+                ? group.owner.uppercased() : group.owner)
+            heading.font = Theme.font("display", size: Theme.number("text-body"))
+            heading.textColor = group.owner == ActionBoardLoader.unassigned ? Theme.muted : Theme.ink
+            boardStack.addArrangedSubview(heading)
+            for item in group.items {
+                let chip = NSTextField(labelWithString: item.status.isEmpty ? "agreed" : item.status)
+                chip.font = Theme.font("interface", size: 10)
+                chip.textColor = Theme.color(item.status == "confirm" ? "danger" : "accent-ink")
+                let deliverable = NSTextField(labelWithString: item.deliverable)
+                deliverable.font = Theme.font("interface", size: Theme.number("text-body"))
+                deliverable.lineBreakMode = .byWordWrapping; deliverable.maximumNumberOfLines = 3
+                deliverable.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                let meeting = NSButton(title: item.meeting, target: self, action: #selector(openBoardMeeting(_:)))
+                meeting.bezelStyle = .inline; meeting.contentTintColor = Theme.muted
+                meeting.font = Theme.font("interface", size: 10); meeting.toolTip = item.deliverable
+                meeting.identifier = NSUserInterfaceItemIdentifier(item.noteID)
+                let pieces = NSStackView(views: [chip, deliverable, meeting])
+                pieces.orientation = .vertical; pieces.alignment = .leading; pieces.spacing = 3
+                if item.possiblyStale {
+                    let stale = NSTextField(labelWithString: "possibly stale · the minutes were written before the last edit in the app")
+                    stale.font = Theme.font("interface", size: 10); stale.textColor = Theme.muted
+                    pieces.addArrangedSubview(stale)
+                }
+                if !item.target.isEmpty {
+                    let target = NSTextField(labelWithString: "target · " + item.target)
+                    target.font = Theme.font("interface", size: 10); target.textColor = Theme.muted
+                    pieces.addArrangedSubview(target)
+                }
+                pieces.widthAnchor.constraint(equalTo: boardStack.widthAnchor, constant: -32).isActive = true
+                boardStack.addArrangedSubview(pieces)
+            }
+        }
+        if !board.skipped.isEmpty {
+            let note = NSTextField(labelWithString: "\(board.skipped.count) meeting\(board.skipped.count == 1 ? "" : "s") skipped · the minutes file could not be read (\(board.skipped.prefix(3).joined(separator: ", ")))")
+            note.font = Theme.font("interface", size: 10); note.textColor = Theme.muted; note.maximumNumberOfLines = 2
+            boardStack.addArrangedSubview(note)
+        }
+        message.stringValue = "\(board.total) actions · \(board.groups.count) owner\(board.groups.count == 1 ? "" : "s")"
+            + (board.skipped.isEmpty ? "" : " · \(board.skipped.count) skipped")
+    }
+
+    @objc func openBoardMeeting(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        boardMode = false; boardToggle.selectedSegment = 0
+        contentScroll.documentView = editor; boardScroll.isHidden = true; boardFilter.isHidden = true
+        editor.isHidden = false; renderBody()
+        reload(select: id)
+    }
+
     @objc func showProcessing() {
         if processingPopover.isShown { processingPopover.performClose(nil) }
         else { processingPopover.show(relativeTo: processingButton.bounds, of: processingButton, preferredEdge: .minY) }
@@ -415,6 +518,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     func tableViewSelectionDidChange(_ notification: Notification) { if !loading { loadSelection() } }
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSSearchField === search { if flush() { reload() } }
+        else if notification.object as? NSTextField === boardFilter { rebuildBoard() }
         else if notification.object as? NSComboBox === model { app?.defaults.set(model.stringValue, forKey: "model." + (app?.summaryProvider.account ?? "OpenAI")) }
         else { changed() }
     }
