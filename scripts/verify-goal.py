@@ -197,7 +197,10 @@ def p12_ask_ui():
     text = (ROOT / 'Notes.swift').read_text()
     # AskState was asked for first and does not exist: it came from a review's prose, not from the
     # source. These three names are what the note view actually carries.
-    if not ('overCap' in text and 'askThread' in text and 'askForQuestion' in text):
+    # Symbol names move; these three are what the note view carries today (askThread became askTurns
+    # when the thread stopped being one plain-text blob).
+    if not ('overCap' in text and 'askTurns' in text and 'askForQuestion' in text
+            and 'AskChat' in (ROOT / 'Ask.swift').read_text()):
         return emit('P12', 'FAIL', 'the Q&A logic passes but the ask tab is not wired into the note view')
     emit('P12', 'PASS', out[-160:] + ' · ask tab wired, over-cap refusal present')
 
