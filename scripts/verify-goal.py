@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / 'Meet Recorder.app'
 BIN = APP / 'Contents' / 'MacOS' / 'MeetRecorder'
-SOURCES = ['Main.swift', 'App.swift', 'Notes.swift', 'API.swift', 'MeetingDetection.swift',
+SOURCES = ['Main.swift', 'App.swift', 'Notes.swift', 'Ask.swift', 'API.swift', 'MeetingDetection.swift',
            'Settings.swift', 'Theme.swift', 'DocumentFormatter.swift', 'Startup.swift']
 MIN_TESTS = 20
 rows = []

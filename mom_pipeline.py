@@ -82,6 +82,9 @@ ASR_CHUNK_FORMATS = [('chunk.mp3', 'audio/mpeg', ['-c:a', 'libmp3lame', '-b:a', 
 
 # Model IDs come from endpoints.json and from the app request; nothing provider-specific is baked in here.
 USED_ASR = {}
+# One ASR slice covers three minutes, and that is the finest thing a gateway citation can honestly
+# name: transcript.txt carries no time anchors, so citations point at the window, not the second.
+CHUNK_SECONDS = 180
 # One budget per provider family, reported in the result so a verification file names real numbers.
 BUDGETS = {}
 
@@ -118,8 +121,8 @@ def provider_chain(kind, primary, primary_model, credentials):
 
 def encode_chunk(ffmpeg, audio, index, destination, codec):
     """Cut and encode one three-minute slice. Split out so the transport can be tested without ffmpeg."""
-    process = subprocess.Popen([ffmpeg or 'ffmpeg', '-v', 'error', '-ss', str(index * 180), '-i', str(audio),
-                                '-t', '180', '-ac', '1', '-ar', '24000'] + codec + ['-y', str(destination)],
+    process = subprocess.Popen([ffmpeg or 'ffmpeg', '-v', 'error', '-ss', str(index * CHUNK_SECONDS), '-i', str(audio),
+                                '-t', str(CHUNK_SECONDS), '-ac', '1', '-ar', '24000'] + codec + ['-y', str(destination)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
     _, error = process.communicate()
     if process.returncode:
@@ -170,7 +173,7 @@ def run_remote_transcription(args, cache, source_id):
     chain = provider_chain('asr', args.asr_provider, args.asr_model, credentials)
     probe = subprocess.run([shutil.which('ffprobe') or 'ffprobe', '-v','error','-show_entries','format=duration','-of','json',str(args.audio)], capture_output=True,text=True,check=True)
     duration = float(json.loads(probe.stdout)['format']['duration'])
-    total = max(1, int((duration + 179) // 180)); segments = []
+    total = max(1, int((duration + CHUNK_SECONDS - 1) // CHUNK_SECONDS)); segments = []
     # Twice the chunk count is the most one meeting may ever spend, so a bad key cannot bill the
     # whole meeting again through every format and provider.
     budget = BUDGETS.setdefault('asr', RequestBudget(2 * total, 'transcription'))
@@ -183,7 +186,7 @@ def run_remote_transcription(args, cache, source_id):
                 atomic_json(checkpoint, {'text': transcribe_chunk(args, chain, credentials, index, total, shutil, budget, health)})
             except BudgetExhausted as spent:
                 raise RuntimeError(f'{spent} {total - index} chunk(s) of this meeting were not transcribed.')
-        segments.append({'start':index*180,'end':min(duration,(index+1)*180),'text':json.loads(checkpoint.read_text())['text']})
+        segments.append({'start':index*CHUNK_SECONDS,'end':min(duration,(index+1)*CHUNK_SECONDS),'text':json.loads(checkpoint.read_text())['text']})
     result = {'segments':segments,'source_identity':source_id,'completed_chunks':total,'total_chunks':total,'spend':budget.as_dict()}
     atomic_json(cache/'transcript.json',result)
     (cache/'transcript.txt').write_text('\n'.join(item['text'] for item in segments))
@@ -313,6 +316,98 @@ def write_minutes(data, folder, language, audio, engine="Codex · transcript tex
     return folder / 'MoM.html'
 
 
+QUESTION_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'answered': {'type': 'boolean'},
+        'answer': {'type': 'string'},
+        'quotes': {'type': 'array', 'items': {'type': 'object',
+                                              'properties': {'quote': {'type': 'string'}, 'segment': {'type': 'integer'}},
+                                              'required': ['quote', 'segment']}},
+    },
+    'required': ['answered', 'answer', 'quotes'],
+}
+# The minutes prompt already refuses to read past this many characters; a question reads the same
+# material, so it stops at the same place rather than quietly answering from half the meeting.
+QUESTION_CAP = 450000
+
+
+def citation_windows(transcript_path, transcript_text):
+    """Where each stretch of the transcript came from, in seconds.
+
+    transcript.txt carries no time anchors at all; transcript.json has one segment per transcription
+    slice, which on the gateway path is 180 seconds. So a citation is honest as a window, never as a
+    second, and this is where that distinction is kept.
+    """
+    segments = []
+    try:
+        data = json.loads(Path(transcript_path).with_name('transcript.json').read_text())
+        for index, item in enumerate(data.get('segments') or []):
+            text = str(item.get('text') or '').strip()
+            if text:
+                segments.append({'index': index, 'start': float(item.get('start') or 0),
+                                 'end': float(item.get('end') or 0), 'text': text})
+    except (OSError, ValueError, TypeError):
+        segments = []
+    if segments:
+        return segments, 'json'
+    text = str(transcript_text or '').strip()
+    return ([{'index': 0, 'start': 0, 'end': 0, 'text': text}] if text else []), 'text'
+
+
+def question_prompt(question, minutes, windows, language='English'):
+    block = '\n'.join(f'[segment {item["index"]} · {item["start"] / 60:.0f}m-{item["end"] / 60:.0f}m] {item["text"]}'
+                       for item in windows)
+    return (f'You are answering one question about a single meeting. Use only the material below.\n\n'
+            f'<transcript segments>\n{block}\n</transcript_segments>\n\n'
+            f'<meeting minutes>\n{minutes or "(none generated yet)"}\n</meeting minutes>\n\n'
+            f'Question: {question}\n\n'
+            f'Answer in {language}. Reply with answered=false and say the meeting never covered it if the '
+            f'material does not say. Otherwise answer in one or two complete sentences that stand on '
+            f'their own, restating the figure, date or name instead of answering yes or no alone. For '
+            f'each claim quote the sentence it comes from and give that segment number. Never invent a fact.')
+
+
+def run_question(args):
+    """One question about the open meeting, in one request unless the provider is unreachable."""
+    from remote_api import ProviderUnavailable, RemoteAPI, RequestBudget
+    ask = CONFIG.get('ask') or {}
+    question = str(ask.get('question') or '').strip()
+    if not question:
+        raise RuntimeError('No question was asked.')
+    windows, anchor = citation_windows(ask.get('transcriptPath'), ask.get('transcript'))
+    minutes = str(ask.get('minutes') or '')
+    size = sum(len(item['text']) for item in windows) + len(minutes) + len(question)
+    if size > QUESTION_CAP:
+        raise RuntimeError(f'This meeting is too long for one question ({size:,} characters). '
+                           f'Ask about a shorter meeting, or search the transcript.')
+    emit('progress', stage='Asking about this meeting', progress=0.4)
+    credentials = CONFIG.get('credentials', {})
+    language = args.language
+    budget = RequestBudget(2, 'question')
+    failures = []
+    for provider, model in provider_chain('llm', args.provider, args.llm_model, credentials):
+        try:
+            reply = RemoteAPI(provider, credentials, budget).chat_schema(
+                model, question_prompt(question, minutes, windows, language), QUESTION_SCHEMA)
+        except ProviderUnavailable as refused:
+            failures.append(f'{provider}: {refused}')
+            continue
+        by_index = {item['index']: item for item in windows}
+        quotes = []
+        for entry in (reply.get('quotes') or []):
+            window = by_index.get(entry.get('segment'))
+            # A quote the model attributed to a segment that does not exist cites nothing.
+            quotes.append({'quote': str(entry.get('quote') or ''), 'segment': entry.get('segment'),
+                           'window': [window['start'], window['end']] if window else None})
+        emit('complete', answer=str(reply.get('answer') or ''), answered=bool(reply.get('answered')),
+             quotes=quotes, provider=provider, model=model, anchors=anchor,
+             granularity=(f'{CHUNK_SECONDS}s segments' if anchor == 'json' else 'whole transcript, no anchors'),
+             spend=budget.as_dict(), size=size)
+        return 0
+    raise RuntimeError('Asking failed. ' + ' | '.join(failures)[-500:])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--audio', required=True, type=Path)
@@ -330,6 +425,9 @@ def main():
     args = parser.parse_args()
     global CONFIG
     if args.request_config_stdin: CONFIG = json.load(sys.stdin)
+    if CONFIG.get('ask'):
+        # A question reads what is already stored, so it needs no recording and no transcription.
+        return run_question(args)
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
     args.audio, args.model, args.codex = args.audio.resolve(), args.model.resolve(), args.codex.resolve()

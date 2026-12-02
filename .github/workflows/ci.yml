@@ -29,7 +29,7 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/typecheck"
-          cat Main.swift App.swift Notes.swift API.swift MeetingDetection.swift Settings.swift \
+          cat Main.swift App.swift Notes.swift Ask.swift API.swift MeetingDetection.swift Settings.swift \
               Theme.swift DocumentFormatter.swift Startup.swift > "$RUNNER_TEMP/typecheck/main.swift"
           xcrun swiftc -typecheck -sdk "$(xcrun --show-sdk-path --sdk macosx)" -swift-version 5 \
             -target arm64-apple-macosx15.0 "$RUNNER_TEMP/typecheck/main.swift"

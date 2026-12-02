@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var minutes: URL?
     var minutesText: URL?
     var process: Process?
+    var questionProcess: Process?
     var pipelineError: String?
     var captureIssue: String?
     let defaults = UserDefaults.standard
@@ -299,6 +300,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
     }
+    /// One question about the open meeting, answered by the same child process and the same provider
+    /// rules as Generate MoM. That reuse is the point: a question cannot spend more than its budget,
+    /// bypass the provider breaker, or fall back to another provider without the user's consent.
+    func ask(_ question: String, transcript: String, minutes: String, note: MeetingNote,
+             onAnswer: @escaping ([String: Any]) -> Void, onRefusal: @escaping (String) -> Void) {
+        guard questionProcess == nil else { onRefusal("A question is already on its way."); return }
+        guard let python = runtime["python"],
+              let script = Bundle.main.url(forResource: "mom_pipeline", withExtension: "py") else {
+            onRefusal("The MoM runtime is missing. Rebuild the app in its project folder."); return
+        }
+        let provider: Provider = summaryProvider == .openai ? .openai : .gateway
+        let fallback = defaults.object(forKey: "fallbackOpenAI") as? Bool ?? true
+        var credentials: [String: String] = [:]
+        do {
+            if provider == .gateway || fallback { credentials["Gateway"] = try Secrets.read("Gateway") }
+            if provider == .openai || fallback { credentials["OpenAI"] = try Secrets.read("OpenAI") }
+        } catch { onRefusal(error.localizedDescription); return }
+        let process = Process(); let pipe = Pipe(); let input = Pipe()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = ["-u", script.path, "--audio", note.audio ?? "/dev/null",
+                             "--model", runtime["model"] ?? "/dev/null", "--codex", runtime["codex"] ?? "/dev/null",
+                             "--provider", provider == .openai ? "openai" : "gateway",
+                             "--llm-model", provider == .openai
+                                ? (defaults.string(forKey: "model.OpenAI") ?? Endpoints.shared.model("llm", .openai))
+                                : (notesController?.model.stringValue ?? Endpoints.shared.model("llm", .gateway)),
+                             "--language", defaults.string(forKey: "outputLanguage") ?? "English",
+                             "--request-config-stdin"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        process.environment = environment; process.standardOutput = pipe; process.standardError = pipe; process.standardInput = input
+        questionProcess = process
+        let request: [String: Any] = ["credentials": credentials, "fallbackOpenAI": fallback,
+            "llmModels": ["gateway": defaults.string(forKey: "model.Gateway") ?? Endpoints.shared.model("llm", .gateway),
+                          "openai": defaults.string(forKey: "model.OpenAI") ?? Endpoints.shared.model("llm", .openai)],
+            "ask": ["question": question, "transcript": transcript, "minutes": minutes,
+                    "transcriptPath": note.transcriptFile ?? ""]]
+        do {
+            let config = try JSONSerialization.data(withJSONObject: request)
+            try process.run()
+            try input.fileHandleForWriting.write(contentsOf: config)
+            try input.fileHandleForWriting.close()
+        } catch {
+            if process.isRunning { process.terminate() }
+            try? input.fileHandleForWriting.close()
+            questionProcess = nil; onRefusal(error.localizedDescription); return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // Buffer on newlines: a JSON event can arrive in pieces, and a half-read answer event
+            // would otherwise look like the endpoint having said nothing.
+            var buffer = Data(), answer: [String: Any]?, failure: String?
+            while true {
+                let data = pipe.fileHandleForReading.availableData
+                if data.isEmpty { break }
+                buffer.append(data)
+                while let newline = buffer.firstIndex(of: 10) {
+                    let line = buffer.prefix(upTo: newline); buffer.removeSubrange(...newline)
+                    guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    switch event["event"] as? String {
+                    case "complete": answer = event
+                    case "error": failure = event["message"] as? String
+                    default: break
+                    }
+                }
+            }
+            process.waitUntilExit()
+            DispatchQueue.main.async {
+                self?.questionProcess = nil
+                if let answer { onAnswer(answer) }
+                else { onRefusal(failure ?? "The question could not be answered.") }
+            }
+        }
+    }
+
+    @objc func cancelQuestion() { questionProcess?.terminate(); questionProcess = nil }
+
     func handle(_ event: [String: Any]) {
         switch event["event"] as? String {
         case "progress": status.stringValue = event["stage"] as? String ?? "Working…"; progress.doubleValue = event["progress"] as? Double ?? 0

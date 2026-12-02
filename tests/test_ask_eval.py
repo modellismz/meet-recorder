@@ -77,11 +77,12 @@ class Grading(unittest.TestCase):
         verdict = self.grade(VENDOR, reply('valid for 60 days', [{'quote': 'sixty days of validity', 'chunk': 0}]))
         self.assertEqual(verdict, 'ungrounded')
 
-    def test_a_real_quote_attributed_to_the_wrong_window_is_not_enough(self):
+    def test_a_real_quote_attributed_to_the_wrong_window_is_not_a_valid_citation(self):
         verdict = self.grade(VENDOR, reply('valid for 60 days',
                                            [{'quote': 'The quote on the table is valid for 60 days from today.',
                                              'chunk': 2}]))
-        self.assertEqual(verdict, 'ungrounded', 'the citation has to be the window the words came from')
+        self.assertNotEqual(verdict, 'correct', 'the citation has to be the window the words came from')
+        self.assertEqual(verdict, 'misfiled')
 
     def test_a_question_the_meeting_never_answers_must_be_refused(self):
         question = UNANSWERABLE[0]
@@ -118,6 +119,26 @@ class Grading(unittest.TestCase):
                                  reply(answer, [{'quote': 'The monthly price for the tier we discussed is 18,000 baht, not 17,500.',
                                                  'chunk': 2}]))
             self.assertEqual(verdict, 'correct', answer)
+
+    def test_a_quote_the_meeting_did_say_but_cited_to_the_wrong_window_is_misfiled(self):
+        lines = ['first pair, part one', 'first pair, part two', 'the cut-off is Thursday at 3 pm']
+        question = {'meeting': 'sprint', 'language': 'English', 'ask': 'when', 'facts': [['thursday']],
+                    'numeric': False, 'unanswerable': False}
+        verdict = ask.grade(question, lines, reply('Thursday.', [{'quote': 'the cut-off is Thursday at 3 pm',
+                                                                  'chunk': 0}]), 2)
+        self.assertEqual(verdict, 'misfiled', 'a real quote cited one slice away is not the same as a made-up one')
+
+    def test_words_the_meeting_never_said_are_still_ungrounded(self):
+        lines = ['first pair, part one', 'first pair, part two']
+        question = {'meeting': 'sprint', 'language': 'English', 'ask': 'when', 'facts': [['thursday']],
+                    'numeric': False, 'unanswerable': False}
+        verdict = ask.grade(question, lines, reply('Thursday.', [{'quote': 'we close on Thursday', 'chunk': 0}]), 2)
+        self.assertEqual(verdict, 'ungrounded')
+
+    def test_asr_spacing_noise_does_not_make_real_speech_unsupported(self):
+        thai = 'ใช่ แบ่ง แบ่ง แบ่งเป็นสองอันซึ่่ง ซึ่่งมัน มันเดินขนานกันไปได้ ครับ'
+        noisy = 'ใช่ แบ่ง แบ่ง แบ่งเป็นสองอันซึ่่งซึ่่งมัน มัน เดิน ขนานกันไปได้ ครับ'
+        self.assertEqual(ask.speech(thai), ask.speech(noisy))
 
     def test_thai_answers_are_graded_without_word_boundaries(self):
         question = [item for item in QUESTIONS if item['ask'].startswith('กำหนดส่ง')][0]

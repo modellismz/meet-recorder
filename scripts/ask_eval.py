@@ -159,13 +159,32 @@ def refused(answer):
     return any(marker in text for marker in REFUSALS)
 
 
+def speech(text):
+    """Speech, with the ASR noise taken out.
+
+    A Thai ASR slice inserts spaces in the middle of words and repeats them differently every pass,
+    so comparing the exact characters of a quote would call real speech unsupported. Whitespace and
+    punctuation carry no meaning in what was said; word order and the words themselves do.
+    """
+    return re.sub(r'[^0-9a-z\u0e00-\u0e7f]+', '', normalise(text))
+
+
 def quote_inside(quote, lines, window, per=2):
     """The quote has to appear in the window it cites, not merely somewhere in the meeting."""
-    chunk = windows(lines, per)
-    hit = next((item for item in chunk if item['index'] == window), None)
+    hit = next((item for item in windows(lines, per) if item['index'] == window), None)
     if hit is None or not str(quote or '').strip():
         return False
-    return normalise(quote) in normalise(' '.join(hit['lines']))
+    return speech(quote) in speech(' '.join(hit['lines']))
+
+
+def quote_window(quote, lines, per=2):
+    """Which window the words really came from, or None if the meeting never said them."""
+    if not str(quote or '').strip():
+        return None
+    for item in windows(lines, per):
+        if speech(quote) in speech(' '.join(item['lines'])):
+            return item['index']
+    return None
 
 
 def grade(question, lines, reply, per=2):
@@ -181,7 +200,10 @@ def grade(question, lines, reply, per=2):
     if not quotes:
         return 'ungrounded'                  # right words with no traceable source is not good enough
     if not all(quote_inside(item.get('quote'), lines, item.get('chunk'), per) for item in quotes):
-        return 'ungrounded'
+        # The words may still be in the meeting with the citation one slice off, which is a different
+        # failure from making them up, and the answer screen has to say which one it is.
+        located = [quote_window(item.get('quote'), lines, per) for item in quotes]
+        return 'misfiled' if all(hit is not None for hit in located) else 'ungrounded'
     text = normalise(answer)
     matched = [any(phrase in text for phrase in fact) for fact in question['facts']]
     if all(matched) and matched:
@@ -227,7 +249,7 @@ def run(provider, model, credentials, per=2, verbose=False, attempts=2):
 
 def score_sheet(rows, budget, provider, model, per=2):
     counts = {verdict: sum(1 for row in rows if row['verdict'] == verdict)
-              for verdict in ('correct', 'incomplete', 'wrong', 'invented', 'ungrounded', 'unreachable')}
+              for verdict in ('correct', 'incomplete', 'wrong', 'invented', 'ungrounded', 'misfiled', 'unreachable')}
     total = len(rows)
     return {
         'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime()),
