@@ -33,5 +33,31 @@
     "python3 -m unittest discover -s tests",
     "python3 scripts/audit-notes.py",
     "./scripts/verify-goal.py"
-  ]
+  ],
+  "noteStoreMigrationOnACopy": {
+    "store": "a copy of the operator store under /tmp, never the live store",
+    "ranAt": "2026-12-02T02:54:37+00:00",
+    "command": "python3 scripts/backfill-note-shape.py --store <copy>/Notes --apply",
+    "recordsBefore": 45,
+    "recordsAfter": 28,
+    "renderedRowsBefore": 28,
+    "renderedRowsAfter": 28,
+    "liveDuplicateGroupsBefore": 15,
+    "liveDuplicateGroupsAfter": 0,
+    "recordingsWithMoreThanOneRecordAfter": 0,
+    "recordsWithHandwritingBefore": 20,
+    "recordsWithHandwritingAfter": 20,
+    "duplicateGroupsAtRiskOfLosingHandwritingAfter": 0,
+    "handwritingCharactersPreserved": 1615,
+    "recordsMovedAsideNotDeleted": 17,
+    "archive": "Notes-archive-<UTC stamp>.zip with a .sha256 sidecar",
+    "durationsAndStartsStored": 28,
+    "unreadableFilesAfter": 0
+  },
+  "selfTests": {
+    "importIdempotence": "PASS: 2 recordings stayed 2 records across re-import, the newest minutes won, a path-only transcript was readable",
+    "notes": "PASS: imported once, persisted edits across reopening, retained original, saved standalone note",
+    "formats": "PASS: bundled design tokens, Thai/emoji ranges, minutes round-trip, grouped transcript and time gutter",
+    "detection": "PASS: muted Meet window, active Teams call, ordinary browser page ignored"
+  }
 }

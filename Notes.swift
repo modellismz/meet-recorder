@@ -16,6 +16,10 @@ struct MeetingNote: Codable {
     var transcriptFile: String?
     var attendees: String?
     var liveEntries: [LiveEntry]?
+    // When the meeting started and how long it ran belong to the recording, not to a later edit,
+    // so they are read once where the audio is attached instead of probed every time a row draws.
+    var audioStart: Date?
+    var audioDuration: Double?
 }
 
 final class NotesStore {
@@ -40,6 +44,20 @@ final class NotesStore {
         }
         sort()
     }
+    private var transcriptCache: [String: (Date, String)] = [:]
+    /// The transcript, wherever it happens to live. Records imported from disk hold only a path, and
+    /// a path cannot be searched or asked about, so every read goes through here rather than
+    /// `note.transcript`. Reading is cached on the file's date because search runs per keystroke.
+    func transcriptText(_ note: MeetingNote) -> String? {
+        if let inline = note.transcript { return inline }
+        guard let path = note.transcriptFile else { return nil }
+        let url = URL(fileURLWithPath: path)
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        if let cached = transcriptCache[path], cached.0 == modified { return cached.1 }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        transcriptCache[path] = (modified, text)
+        return text
+    }
     private func sort() { notes.sort { $0.updated > $1.updated } }
     func save(_ note: MeetingNote) throws {
         let data = try JSONEncoder().encode(note)
@@ -51,8 +69,25 @@ final class NotesStore {
     @discardableResult func importMinutes(_ text: URL, audio: URL? = nil) throws -> String {
         let canonical = text.standardizedFileURL.resolvingSymlinksInPath()
         let id = SHA256.hash(data: Data(canonical.path.utf8)).map { String(format: "%02x", $0) }.joined()
-        if notes.contains(where: { $0.id == id }) { return id }
         let folder = canonical.deletingLastPathComponent()
+        // A second Minutes version is a newer answer about the same meeting, not a second meeting.
+        // Keying on the minutes path instead gave every regeneration its own record, which buried
+        // the older one and left near-identical rows; the list dedupe only hides the extra rows.
+        if let recording = audio, let existing = notes.first(where: { NotesStore.sameRecording($0.audio, recording) }) {
+            let arrival = (try? canonical.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let previous = existing.sourceText.flatMap { source in
+                try? URL(fileURLWithPath: source).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            } ?? .distantPast
+            guard arrival > previous else { return existing.id }
+            var refreshed = existing                     // the newer minutes win, the record survives
+            refreshed.mom = try? String(contentsOf: canonical, encoding: .utf8)
+            refreshed.sourceText = canonical.path
+            refreshed.sourceHTML = folder.appendingPathComponent("MoM.html").path
+            refreshed.updated = arrival
+            try save(refreshed)
+            return existing.id
+        }
+        if notes.contains(where: { $0.id == id }) { return id }
         let metadata = (try? JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("MoM.json")))) as? [String: Any]
         let body = try String(contentsOf: canonical, encoding: .utf8)
         let created = (try? canonical.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
@@ -82,6 +117,13 @@ final class NotesStore {
             }
         }
     }
+    /// Two paths name the same recording when they resolve to the same file, so a note attached
+    /// before and after a move still counts as one meeting.
+    static func sameRecording(_ stored: String?, _ url: URL) -> Bool {
+        guard let stored else { return false }
+        return URL(fileURLWithPath: stored).standardizedFileURL.resolvingSymlinksInPath().path
+            == url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
     @discardableResult func newNote() throws -> String {
         let note = MeetingNote(id: UUID().uuidString, title: "New meeting", body: "", created: Date(), updated: Date())
         try save(note); return note.id
@@ -104,6 +146,44 @@ func notesSelfTest() throws {
     _ = try reopened.newNote()
     guard try NotesStore(root: store.root).notes.count == 2 else { throw RecorderError.message("New note was not saved") }
     print("PASS: imported once, persisted edits across reopening, retained original, saved standalone note")
+}
+
+/// Regenerating minutes must not create a second meeting, and re-importing at every launch must not
+/// either. Runs over a throwaway fixture so nothing near the real note store is touched.
+func importIdempotenceSelfTest() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("meet-import-idempotence-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recordings = root.appendingPathComponent("Recordings")
+    let transcript = recordings.appendingPathComponent("Meeting-A/Minutes/transcript.txt")
+    try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try "[00:00] speaker one · the transcript lives only beside the audio".write(to: transcript, atomically: true, encoding: .utf8)
+    // Two recordings, the first regenerated once, so three Minutes versions across two meetings.
+    for (meeting, versions) in [("Meeting-A", ["first pass", "second pass"]), ("Meeting-B", ["only pass"])] {
+        let folder = recordings.appendingPathComponent(meeting)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: folder.appendingPathComponent("meeting.m4a"))
+        for (index, text) in versions.enumerated() {
+            let version = folder.appendingPathComponent("Minutes/2026-01-0\(index + 1)")
+            try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+            let file = version.appendingPathComponent("MoM.txt")
+            try "Minutes \(text)".write(to: file, atomically: true, encoding: .utf8)
+            // Explicit dates, because the fixture is written inside one second.
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_767_229_200 + Double(index) * 3600)], ofItemAtPath: file.path)
+        }
+        try JSONEncoder().encode(["transcript": transcript.path]).write(to: folder.appendingPathComponent("Minutes/latest.json"))
+    }
+    let store = try NotesStore(root: root.appendingPathComponent("Notes"))
+    try store.importHistory(from: recordings)
+    let afterFirst = store.notes.count
+    try store.importHistory(from: recordings)   // App.swift re-imports historical minutes on every launch
+    let afterSecond = store.notes.count
+    let regenerated = store.notes.first { $0.audio?.contains("Meeting-A") == true }
+    let heldAsPath = store.notes.first { $0.transcriptFile != nil && $0.transcript == nil }
+    guard afterFirst == 2, afterSecond == 2 else { throw RecorderError.message("\(afterSecond) records for 2 recordings, one meeting per recording failed") }
+    guard store.notes.filter { $0.audio?.contains("Meeting-A") == true }.count == 1 else { throw RecorderError.message("A regenerated meeting kept two records") }
+    guard regenerated?.mom?.contains("second pass") == true else { throw RecorderError.message("The newest Minutes version did not win") }
+    guard let heldAsPath, store.transcriptText(heldAsPath)?.contains("transcript lives only beside the audio") == true else { throw RecorderError.message("A transcript held only as a path could not be read") }
+    print("PASS: 2 recordings stayed 2 records across re-import, the newest minutes won, a path-only transcript was readable")
 }
 
 final class NotesController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, NSComboBoxDelegate, NSWindowDelegate {
@@ -245,7 +325,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let note = filtered[row]
         let title = NSTextField(labelWithString: note.title); title.font = Theme.font("display", size: 12); title.textColor = Theme.ink; title.lineBreakMode = .byTruncatingTail
-        let date = NSTextField(labelWithString: Theme.date(note)); date.font = Theme.font("interface", size: 10); date.textColor = Theme.muted
+        let date = NSTextField(labelWithString: Theme.date(note) + Media.lengthSuffix(note.audioDuration)); date.font = Theme.font("interface", size: 10); date.textColor = Theme.muted
         let preview = NSTextField(labelWithString: note.body.isEmpty ? (note.mom == nil ? "Meeting notes" : "Minutes ready") : note.body.replacingOccurrences(of: "\n", with: " "))
         preview.font = Theme.font("interface", size: 10); preview.textColor = Theme.muted; preview.lineBreakMode = .byTruncatingTail
         let stack = NSStackView(views: [title, date, preview]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 4; stack.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 8)
@@ -256,7 +336,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         var seen = Set<String>()
         let unique = store.notes.sorted { $0.created > $1.created }.filter { seen.insert($0.audio ?? $0.id).inserted }
-        filtered = unique.sorted { $0.updated > $1.updated }.filter { query.isEmpty || ($0.title + "\n" + $0.body + "\n" + ($0.mom ?? "") + "\n" + ($0.transcript ?? "")).localizedCaseInsensitiveContains(query) }
+        filtered = unique.sorted { $0.updated > $1.updated }.filter { query.isEmpty || ($0.title + "\n" + $0.body + "\n" + ($0.mom ?? "") + "\n" + (store.transcriptText($0) ?? "")).localizedCaseInsensitiveContains(query) }
         loading = true; table.reloadData()
         let index = filtered.firstIndex(where: { $0.id == (id ?? currentID) }) ?? (filtered.isEmpty ? nil : 0)
         if let index { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) } else { table.deselectAll(nil) }
@@ -268,11 +348,8 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         currentID = note?.id; app?.defaults.set(currentID, forKey: "lastNoteID")
         titleField.stringValue = note?.title ?? ""; attendees.stringValue = note?.attendees ?? app?.defaults.string(forKey: "nameAliases") ?? ""
         titleField.isEnabled = note != nil; attendees.isEnabled = note != nil
-        meta.stringValue = note.map { Theme.date($0) } ?? "Your meeting workspace"
+        meta.stringValue = note.map { Theme.date($0) + Media.lengthSuffix($0.audioDuration) } ?? "Your meeting workspace"
         if let audio = note?.audio { app?.select(URL(fileURLWithPath: audio)) } else { app?.selected = nil; app?.minutes = nil; app?.minutesText = nil; app?.refresh() }
-        if let path = note?.transcriptFile, let text = try? String(contentsOfFile: path, encoding: .utf8), note?.transcript == nil {
-            if var updated = note { updated.transcript = text; try? store.save(updated) }
-        }
         renderBody(); editor.undoManager?.removeAllActions(); dirty = false
         sourceButton.isEnabled = note?.sourceHTML.map { FileManager.default.fileExists(atPath: $0) } ?? false
         message.stringValue = note == nil ? (search.stringValue.isEmpty ? "Create a meeting to start taking notes" : "No matching meetings") : "Saved locally"
@@ -282,7 +359,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         let note = current
         let formatted: FormattedDocument
         if activeTab == 0 { formatted = DocumentFormatter.plain(note?.body ?? "") }
-        else if activeTab == 1 { formatted = DocumentFormatter.transcript(note?.transcript ?? "", translation: note?.translation ?? "") }
+        else if activeTab == 1 { formatted = DocumentFormatter.transcript(note.flatMap(store.transcriptText) ?? "", translation: note?.translation ?? "") }
         else { formatted = DocumentFormatter.minutes(note?.mom ?? "Generate meeting minutes when your recording is ready.", title: note?.title ?? "") }
         renderedPrefix = formatted.prefix
         editor.textStorage?.setAttributedString(formatted.text); editor.typingAttributes = DocumentFormatter.base
@@ -353,12 +430,18 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     }
     func attachAudio(_ audio: URL, to id: String) throws {
         _ = flush(); guard var note = store.notes.first(where: { $0.id == id }) else { return }
-        note.audio = audio.path; note.updated = Date(); try store.save(note); reload(select: id)
+        note.audio = audio.path
+        note.audioDuration = Media.duration(of: audio)
+        note.audioStart = (try? audio.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? note.created
+        note.updated = Date(); try store.save(note); reload(select: id)
     }
     func attachMinutes(text: URL, html: URL, transcript: URL?, to id: String) throws {
         guard flush(), var note = store.notes.first(where: { $0.id == id }) else { throw RecorderError.message("Could not update the meeting note.") }
         note.mom = try String(contentsOf: text, encoding: .utf8); note.sourceText = text.path; note.sourceHTML = html.path; note.transcriptFile = transcript?.path
-        if let transcript { note.transcript = try String(contentsOf: transcript, encoding: .utf8) }
+        // Once the transcript has a home beside the audio, an inline copy is a second source that
+        // goes stale on the next generation. Live captions still write inline until then.
+        if transcript != nil { note.transcript = nil }
+        if note.audioDuration == nil, let audio = note.audio { note.audioDuration = Media.duration(of: URL(fileURLWithPath: audio)) }
         note.updated = Date(); try store.save(note)
         activeTab = 2; tabs.selectedSegment = 2; reload(select: id)
     }
@@ -374,7 +457,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     }
     @objc func copyNote() {
         guard flush(), let note = current else { return }
-        let text = activeTab == 1 ? (note.transcript ?? "") + ((note.translation ?? "").isEmpty ? "" : "\n\nTranslation\n" + (note.translation ?? "")) : editor.string
+        let text = activeTab == 1 ? (store.transcriptText(note) ?? "") + ((note.translation ?? "").isEmpty ? "" : "\n\nTranslation\n" + (note.translation ?? "")) : editor.string
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.title + "\n\n" + text, forType: .string)
         message.stringValue = "Copied"
     }
@@ -425,6 +508,23 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         live.isEnabled = !busy; updatePrivacy()
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if flush() { app?.enterBackground() }; return false }
+}
+
+enum Media {
+    /// How long a recording is, read once when the meeting is attached. AVFoundation rather than
+    /// ffprobe, which costs about 60 ms and may not be installed.
+    static func duration(of url: URL) -> Double? {
+        guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { return nil }
+        return Double(file.length) / file.processingFormat.sampleRate
+    }
+    /// The one place meeting length is formatted, so the row and the header can never disagree.
+    static func length(_ seconds: Double?) -> String {
+        guard let seconds, seconds >= 1 else { return "" }
+        let whole = Int(seconds.rounded()), hours = whole / 3600
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, whole % 3600 / 60, whole % 60)
+                         : String(format: "%d:%02d", whole % 3600 / 60, whole % 60)
+    }
+    static func lengthSuffix(_ seconds: Double?) -> String { length(seconds).isEmpty ? "" : " · " + length(seconds) }
 }
 
 final class LiveCollector {

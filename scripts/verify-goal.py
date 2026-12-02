@@ -152,12 +152,14 @@ def p9_budget():
 
 def p10_provenance():
     sys.path.insert(0, str(ROOT))
-    text = (ROOT / 'mom_pipeline.py').read_text()
-    has_totals = 'uploads' in text and 'blocked' in text
-    r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_request_budget.py'])
-    if not has_totals:
+    pipeline = (ROOT / 'mom_pipeline.py').read_text()
+    transport = (ROOT / 'remote_api.py').read_text()
+    writes = "'spend':" in pipeline and "engine" in pipeline
+    counts = 'class RequestBudget' in transport and 'uploads' in transport and 'blocked' in transport
+    if not (writes and counts):
         return emit('P10', 'PENDING', '#4 the result carries no upload totals yet')
-    emit('P10', 'PASS' if r.returncode == 0 else 'FAIL', 'totals present in the pipeline and covered by the suite')
+    r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_request_budget.py'])
+    emit('P10', 'PASS' if r.returncode == 0 else 'FAIL', 'spend written into MoM.json, counted by RequestBudget, suite green')
 
 
 def p11_ask_score():
