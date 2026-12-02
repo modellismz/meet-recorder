@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-02T03:13:39+00:00",
+  "generatedAt": "2026-12-02T03:38:02+00:00",
   "provider": "gateway",
   "model": "qwen3.8-flash-next",
   "questions": 27,
@@ -13,14 +13,15 @@
   "unanswerableQuestions": 7,
   "numericQuestions": 7,
   "counts": {
-    "correct": 26,
+    "correct": 27,
     "incomplete": 0,
     "wrong": 0,
     "invented": 0,
-    "ungrounded": 1,
+    "ungrounded": 0,
+    "misfiled": 0,
     "unreachable": 0
   },
-  "accuracy": 0.963,
+  "accuracy": 1.0,
   "unanswerableInvented": 0,
   "grounding": "every claim had to appear verbatim inside the window it cited (2 lines per window)",
   "citationGranularity": {

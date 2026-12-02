@@ -186,6 +186,21 @@ func importIdempotenceSelfTest() throws {
     print("PASS: 2 recordings stayed 2 records across re-import, the newest minutes won, a path-only transcript was readable")
 }
 
+extension NotesStore {
+    /// Where each stretch of the meeting's transcript happened. transcript.txt carries no markers,
+    /// so the anchors come from the segment json beside it, and without them a citation can only say
+    /// that there are no timestamps available.
+    func transcriptSegments(_ note: MeetingNote) -> [MeetingQnA.Segment] {
+        guard let path = note.transcriptFile else { return [] }
+        let json = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("transcript.json")
+        return MeetingQnA.segments(from: try? Data(contentsOf: json))
+    }
+    func transcriptAnchorKind(_ note: MeetingNote) -> String {
+        guard note.transcriptFile != nil else { return note.transcript == nil ? "none" : "text" }
+        return transcriptSegments(note).isEmpty ? "text" : "json"
+    }
+}
+
 final class NotesController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, NSComboBoxDelegate, NSWindowDelegate {
     let store: NotesStore
     weak var app: AppDelegate?
@@ -196,7 +211,14 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     let editor = NSTextView()
     let message = NSTextField(labelWithString: "Saved on this Mac")
     let meta = NSTextField(labelWithString: "")
-    let tabs = QuietTabs(labels: ["Notes", "Transcript", "MoM"], trackingMode: .selectOne, target: nil, action: nil)
+    let tabs = QuietTabs(labels: ["Notes", "Transcript", "MoM", "Ask"], trackingMode: .selectOne, target: nil, action: nil)
+    let askField = NSTextField()
+    let askButton = NSButton(title: "Ask", target: nil, action: nil)
+    var askThread = ""
+    var askSegments: [MeetingQnA.Segment] = []
+    var askAnchors = "text"
+    var askNoteID: String?
+    let askInvitation = "Ask one question about this meeting.\n\nEvery claim in an answer has to appear in the transcript, and each one names the window it came from. Where the gateway transcribed the audio, that window is about three minutes wide, because that is how the audio was sliced."
     let newButton = NSButton(title: "New meeting", target: nil, action: nil)
     let live = NSButton(checkboxWithTitle: "Live translation", target: nil, action: nil)
     let liveProvider = NSPopUpButton()
@@ -283,8 +305,8 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         processingPopover.contentViewController = popoverController; processingPopover.behavior = .transient; processingPopover.contentSize = NSSize(width: 384, height: max(460, processing.fittingSize.height + 40))
         processingButton.target = self; processingButton.action = #selector(showProcessing); processingButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil); processingButton.imagePosition = .imageLeading; processingButton.bezelStyle = .accessoryBarAction; processingButton.font = Theme.font("interface", size: 12); processingButton.contentTintColor = Theme.muted
         tabs.selectedSegment = 0; tabs.target = self; tabs.action = #selector(tabChanged)
-        tabs.setWidth(72, forSegment: 0); tabs.setWidth(96, forSegment: 1); tabs.setWidth(68, forSegment: 2)
-        tabs.translatesAutoresizingMaskIntoConstraints = false; tabs.widthAnchor.constraint(equalToConstant: 236).isActive = true; tabs.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        tabs.setWidth(72, forSegment: 0); tabs.setWidth(96, forSegment: 1); tabs.setWidth(68, forSegment: 2); tabs.setWidth(52, forSegment: 3)
+        tabs.translatesAutoresizingMaskIntoConstraints = false; tabs.widthAnchor.constraint(equalToConstant: 290).isActive = true; tabs.heightAnchor.constraint(equalToConstant: 36).isActive = true
         app.copy.title = ""; app.copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy current document"); app.copy.bezelStyle = .accessoryBarAction; app.copy.contentTintColor = Theme.muted; app.copy.target = self; app.copy.action = #selector(copyNote); app.copy.toolTip = "Copy current document"
         moreButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Meeting files"); moreButton.bezelStyle = .accessoryBarAction; moreButton.contentTintColor = Theme.muted; moreButton.target = self; moreButton.action = #selector(showFilesMenu)
         let tabSpace = NSView(); tabSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -301,7 +323,12 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         sourceButton.target = self; sourceButton.action = #selector(openSource)
         documentCaption.font = Theme.font("interface", size: 11); documentCaption.textColor = Theme.muted
         let bodySpace = NSView(); bodySpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let documentTools = NSStackView(views: [documentCaption, bodySpace, app.generate, app.cancel]); documentTools.spacing = 8
+        askField.placeholderString = "Ask something about this meeting"
+        askField.font = Theme.font("interface", size: 12); askField.setAccessibilityLabel("Question about this meeting")
+        askField.translatesAutoresizingMaskIntoConstraints = false; askField.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        Theme.button(askButton); askButton.target = self; askButton.action = #selector(askForQuestion); askButton.toolTip = "Ask one question about this meeting"
+        askField.isHidden = true; askButton.isHidden = true
+        let documentTools = NSStackView(views: [documentCaption, bodySpace, askField, askButton, app.generate, app.cancel]); documentTools.spacing = 8
         app.progress.isIndeterminate = false; app.progress.minValue = 0; app.progress.maxValue = 1; app.progress.style = .bar; app.progress.isHidden = true
         app.status.font = Theme.font("interface", size: 11); app.status.textColor = Theme.muted; app.status.maximumNumberOfLines = 2
         message.font = Theme.font("interface", size: 10); message.textColor = Theme.muted
@@ -350,6 +377,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         titleField.isEnabled = note != nil; attendees.isEnabled = note != nil
         meta.stringValue = note.map { Theme.date($0) + Media.lengthSuffix($0.audioDuration) } ?? "Your meeting workspace"
         if let audio = note?.audio { app?.select(URL(fileURLWithPath: audio)) } else { app?.selected = nil; app?.minutes = nil; app?.minutesText = nil; app?.refresh() }
+        if currentID != askNoteID { askThread = ""; askNoteID = currentID; askSegments = []; askAnchors = note.map(store.transcriptAnchorKind) ?? "text" }
         renderBody(); editor.undoManager?.removeAllActions(); dirty = false
         sourceButton.isEnabled = note?.sourceHTML.map { FileManager.default.fileExists(atPath: $0) } ?? false
         message.stringValue = note == nil ? (search.stringValue.isEmpty ? "Create a meeting to start taking notes" : "No matching meetings") : "Saved locally"
@@ -360,12 +388,14 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         let formatted: FormattedDocument
         if activeTab == 0 { formatted = DocumentFormatter.plain(note?.body ?? "") }
         else if activeTab == 1 { formatted = DocumentFormatter.transcript(note.flatMap(store.transcriptText) ?? "", translation: note?.translation ?? "") }
-        else { formatted = DocumentFormatter.minutes(note?.mom ?? "Generate meeting minutes when your recording is ready.", title: note?.title ?? "") }
+        else if activeTab == 2 { formatted = DocumentFormatter.minutes(note?.mom ?? "Generate meeting minutes when your recording is ready.", title: note?.title ?? "") }
+        else { formatted = DocumentFormatter.plain(askThread.isEmpty ? askInvitation : askThread) }
         renderedPrefix = formatted.prefix
         editor.textStorage?.setAttributedString(formatted.text); editor.typingAttributes = DocumentFormatter.base
         editor.isEditable = note != nil && (activeTab == 0 || (activeTab == 2 && note?.mom != nil))
-        editor.setAccessibilityLabel(["Meeting notes", "Meeting transcript", "Meeting minutes"][activeTab])
-        documentCaption.stringValue = ["Your notes", "Transcript", "Draft · review before sharing"][activeTab]
+        editor.setAccessibilityLabel(["Meeting notes", "Meeting transcript", "Meeting minutes", "Answers about this meeting"][activeTab])
+        documentCaption.stringValue = ["Your notes", "Transcript", "Draft · review before sharing", "Answers · citations checked"][activeTab]
+        askField.isHidden = activeTab != 3; askButton.isHidden = activeTab != 3 || note == nil
         app?.generate.isHidden = activeTab != 2 && note?.mom != nil
     }
     @objc func showProcessing() {
@@ -461,6 +491,67 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(note.title + "\n\n" + text, forType: .string)
         message.stringValue = "Copied"
     }
+    /// One question, one request. Everything the model answers is checked against the transcript
+    /// before it is shown, and a claim whose words are not in the window it cites is labelled
+    /// unsupported rather than dropped quietly.
+    @objc func askForQuestion() {
+        guard flush(), let app, let note = current else { return }
+        let question = askField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { message.stringValue = "Type a question first"; return }
+        let transcript = store.transcriptText(note) ?? ""
+        guard !transcript.isEmpty else { message.stringValue = "This meeting has no transcript to ask about yet"; return }
+        let minutes = note.mom ?? ""
+        guard !MeetingQnA.overCap([transcript, minutes, question]) else {
+            message.stringValue = "This meeting is too long for one question · search the transcript instead"
+            return
+        }
+        askSegments = store.transcriptSegments(note)
+        askAnchors = store.transcriptAnchorKind(note)
+        askThread = (askThread.isEmpty ? "" : askThread + "\n\n") + "Q  \(question)\n\nAsking…"
+        activeTab = 3; loading = true; renderBody(); loading = false
+        message.stringValue = "Asking…"
+        app.ask(question, transcript: transcript, minutes: minutes, note: note,
+                onAnswer: { [weak self] payload in self?.receivedQuestion(question, payload) },
+                onRefusal: { [weak self] reason in
+                    self?.askThread = (self?.askThread ?? "").replacingOccurrences(of: "\n\nAsking…", with: "")
+                    self?.message.stringValue = reason
+                })
+    }
+    func receivedQuestion(_ question: String, _ payload: [String: Any]) {
+        let answer = (payload["answer"] as? String) ?? ""
+        var block = "Q  \(question)\n\nA  " + (answer.isEmpty ? "The endpoint returned nothing." : answer)
+        let quotes = MeetingQnA.quotes((payload["quotes"] as? [[String: Any]]) ?? [])
+        var traced = 0, corrected = 0, unsupported = 0
+        if !quotes.isEmpty {
+            block += "\n\nFrom the transcript"
+            for quote in quotes {
+                // Three honest states: the words are in the cited window, they are in the meeting but
+                // the citation is one slice off, or they are not in the meeting at all.
+                if MeetingQnA.grounded(quote, in: askSegments) {
+                    traced += 1
+                    block += "\n· “\(quote.quote)” — \(MeetingQnA.citationLabel(quote, anchors: askAnchors))"
+                } else if let found = MeetingQnA.locate(quote, in: askSegments) {
+                    corrected += 1
+                    block += "\n· “\(quote.quote)” — \(MeetingQnA.windowLabel(found)) · the answer cited \(MeetingQnA.citationLabel(quote, anchors: askAnchors))"
+                } else {
+                    unsupported += 1
+                    block += "\n· “\(quote.quote)” — unsupported · these words are not in this meeting"
+                }
+            }
+        } else if payload["answered"] as? Bool != false {
+            block += "\n\nUnsupported · the answer cites nothing from the transcript"
+        }
+        if let spend = payload["spend"] as? [String: Any], let requests = spend["requests"] as? Int {
+            block += "\n\n\(requests) request\(requests == 1 ? "" : "s") · \((payload["provider"] as? String) ?? "") · \((payload["model"] as? String) ?? "")"
+        }
+        askThread = askThread.replacingOccurrences(of: "\n\nAsking…", with: "\n\n" + block)
+        var summary = "\(traced) of \(quotes.count) claims traced to their window"
+        if corrected > 0 { summary += " · \(corrected) cited to the wrong slice" }
+        if unsupported > 0 { summary += " · \(unsupported) unsupported" }
+        message.stringValue = "Answered · " + summary
+        activeTab = 3; loading = true; renderBody(); loading = false
+    }
+
     @objc func openSource() { if let path = current?.sourceHTML { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } }
     @objc func optionsChanged() {
         guard let app else { return }
@@ -504,6 +595,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         }
     }
     func setBusy(_ busy: Bool) {
+        askField.isEnabled = !busy; askButton.isEnabled = !busy
         newButton.isEnabled = !busy; search.isEnabled = !busy; provider.isEnabled = !busy; model.isEnabled = !busy && app?.summaryProvider != .codex
         live.isEnabled = !busy; updatePrivacy()
     }

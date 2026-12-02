@@ -16,6 +16,38 @@ check_workflows = importlib.import_module('check-workflows')
 WORKFLOW = (root / '.github/workflows/ci.yml').read_text()
 
 
+# Sources in the repo that the app deliberately does not compile, and why. There are none today;
+# the escape hatch exists because a new .swift file that nothing compiles is exactly how a feature
+# typechecks locally and is missing from the shipped binary, which is what happened to Ask.swift
+# before this case was written.
+UNCOMPILED = {}
+
+
+def compiled_from(text):
+    """The .swift file names a script mentions, in the order it compiles them."""
+    import re
+    return [name for name in re.findall(r'([A-Za-z0-9_]+\.swift)', text) if name != 'main.swift']
+
+
+class SourcesReachTheBuild(unittest.TestCase):
+    def test_the_build_the_predicate_and_ci_compile_the_same_files(self):
+        build = compiled_from((root / 'build.sh').read_text())
+        workflow = compiled_from((root / '.github' / 'workflows' / 'ci.yml').read_text())
+        predicate = compiled_from((root / 'scripts' / 'verify-goal.py').read_text())
+        self.assertEqual(set(build), set(workflow), 'CI typechecks a different set of sources than the app builds')
+        self.assertEqual(set(build), set(predicate), 'the predicate typechecks a different set')
+        self.assertEqual(len(build), len(set(build)), 'build.sh names a source twice')
+
+    def test_every_swift_file_is_compiled_or_explained(self):
+        compiled = set(compiled_from((root / 'build.sh').read_text()))
+        self.assertTrue(UNCOMPILED.values() or not UNCOMPILED)
+        on_disk = {path.name for path in root.glob('*.swift')}
+        missing = on_disk - compiled - set(UNCOMPILED)
+        self.assertFalse(missing, f'{sorted(missing)} would be silently left out of the app')
+        stale = set(UNCOMPILED) - on_disk
+        self.assertFalse(stale, f'{sorted(stale)} is excused from the build but no longer exists')
+
+
 class WorkflowSafety(unittest.TestCase):
     def test_no_step_reaches_keychain_or_signing(self):
         self.assertEqual(check_workflows.offenders(root), [],
