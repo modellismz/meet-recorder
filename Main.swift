@@ -252,6 +252,8 @@ if CommandLine.arguments.contains("--format-self-test") {
     do { try importIdempotenceSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--ask-self-test") {
     do { try askSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
+} else if CommandLine.arguments.contains("--config-summary") {
+    FileHandle.standardOutput.write(Endpoints.summary(defaults: UserDefaults.standard)); exit(0)
 } else if CommandLine.arguments.contains("--action-board-self-test") {
     do { try actionBoardSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if let index = CommandLine.arguments.firstIndex(of: "--action-board"), CommandLine.arguments.count > index + 1 {

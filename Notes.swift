@@ -664,7 +664,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     }
     func updatePrivacy() {
         guard let app else { return }
-        let asr = app.defaults.string(forKey: "asrProvider") ?? "gateway"
+        let asr = app.afterMeetingASR
         if live.state == .on { privacy.stringValue = liveProvider.indexOfSelectedItem == 0 ? "Live audio → OpenAI · translation appears in Transcript" : "Live audio → the gateway endpoint · captions arrive in ~8-second batches" }
         else { privacy.stringValue = asr == "local" ? "Live translation off · audio stays on this Mac; transcription runs after recording" : "Live translation off · selected ASR receives audio only when you generate MoM" }
         let fallsBack = (app.defaults.object(forKey: "fallbackOpenAI") as? Bool ?? true) && asr != "local" && app.summaryProvider != .openai

@@ -48,12 +48,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var statusItem: NSStatusItem?
     var settingsController: SettingsController?
     var runtime: [String: String] = [:]
+    /// With no gateway configured there is nothing to send audio to, so the safe default is the
+    /// on-device transcriber. The old default was the gateway unconditionally, which meant a first
+    /// run with no endpoints.json failed after recording instead of transcribing locally.
+    var afterMeetingASR: String { defaults.string(forKey: "asrProvider") ?? (Endpoints.gatewayConfigured ? "gateway" : "local") }
 
     // 3.2 moved the gateway provider to the endpoint in endpoints.json. Adopt its models once, then keep the user's choice.
     func migrateProviderDefaults() {
         guard !defaults.bool(forKey: "providerMigration3_2"), Provider.gateway.configured else { return }
-        defaults.set("gateway", forKey: "asrProvider"); defaults.set(Endpoints.shared.model("asr", .gateway), forKey: "asrModel")
-        defaults.set(Provider.gateway.rawValue, forKey: "summaryProvider"); defaults.set(Endpoints.shared.model("llm", .gateway), forKey: "model.Gateway")
+        let asrID = Endpoints.shared.model("asr", .gateway), textID = Endpoints.shared.model("llm", .gateway)
+        defaults.set("gateway", forKey: "asrProvider")
+        defaults.set(Provider.gateway.rawValue, forKey: "summaryProvider")
+        // A model ID is stored only when it is a real one, so a half-filled endpoints file cannot
+        // leave the preferences holding an example string as if it were a model.
+        if Endpoints.usable(asrID) {
+            defaults.set(asrID, forKey: "asrModel"); defaults.set(asrID, forKey: "asrModel.gateway")
+        }
+        if Endpoints.usable(textID) { defaults.set(textID, forKey: "model.Gateway") }
         defaults.removeObject(forKey: "models.Gateway")  // any cached IDs belong to a different endpoint
         defaults.set(true, forKey: "providerMigration3_2")
         summaryProvider = .gateway
@@ -249,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                              "--language", language, "--source-language", defaults.string(forKey: "sourceLanguage") ?? "auto",
                              "--provider", summaryProvider == .codex ? "codex" : summaryProvider == .gateway ? "gateway" : "openai",
                              "--llm-model", workspace.model.stringValue,
-                             "--asr-provider", defaults.string(forKey: "asrProvider") ?? "gateway",
+                             "--asr-provider", afterMeetingASR,
                              "--asr-model", defaults.string(forKey: "asrModel") ?? Endpoints.shared.model("asr", .gateway),
                              "--request-config-stdin"]
         var environment = ProcessInfo.processInfo.environment
@@ -261,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         phase = .generating; progress.doubleValue = 0; status.stringValue = "Starting transcription…"; refresh()
         do {
             var credentials: [String: String] = [:]
-            let asr = defaults.string(forKey: "asrProvider") ?? "gateway"
+            let asr = afterMeetingASR
             // The OpenAI fallback is opt-out; both keys are read so the pipeline can switch providers.
             let fallback = defaults.object(forKey: "fallbackOpenAI") as? Bool ?? true
             if summaryProvider == .gateway || asr == "gateway" || fallback { credentials["Gateway"] = try Secrets.read("Gateway") }
