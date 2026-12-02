@@ -82,6 +82,10 @@ The CLI includes `--self-test` (compressed recording/mixing), `--notes-self-test
 
 `python3 tests/test_asr_chunk_formats.py` checks the server ASR chunk order (MP3 before AAC), the multipart file name and media type, the missing-model guard that runs before any upload, provider-error classification and the fallback rules (consent, saved key, per-provider model IDs, never for local Whisper). It uses no network and no audio.
 
+`python3 -m unittest discover -s tests` runs the whole suite, and CI runs the same command on macOS. `python3 scripts/audit-notes.py` counts the note store without writing to it; `python3 scripts/backfill-note-shape.py` shows what migrating it would do and only writes with `--apply` (see Storage and migration).
+
+`python3 scripts/ask_eval.py` scores asking questions about a meeting over three synthetic meetings — the key comes in on stdin and nothing reads a real recording. A claim counts only if it appears verbatim inside the window the answer cites, and a run that the endpoint did not complete is refused rather than written as a score. `tests/ask-score.json` holds the aggregate result; the grading rules are covered offline by `tests/test_ask_eval.py`.
+
 References: [OpenAI Realtime translation](https://developers.openai.com/api/docs/guides/realtime-translation), [translation session configuration](https://developers.openai.com/api/reference/resources/realtime/translation-client-events), [Apple ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit), [Apple code signing requirements](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/RequirementLang/RequirementLang.html).
 
 ## 3.1 reading interface

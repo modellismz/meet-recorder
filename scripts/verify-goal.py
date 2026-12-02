@@ -168,8 +168,11 @@ def p11_ask_score():
         return emit('P11', 'PENDING', '#5 no score sheet yet')
     data = json.loads(score.read_text())
     acc, invented = data.get('accuracy', 0), data.get('unanswerableInvented', -1)
+    asked, total = data.get('questions', 0), data.get('questionsAsked', 0)
+    if not data.get('complete') or asked != total:
+        return emit('P11', 'FAIL', f'the sheet covers {asked} of {total} questions, a partial set scores nothing')
     ok = acc >= 0.9 and invented == 0
-    emit('P11', 'PASS' if ok else 'FAIL', f'accuracy {acc}, invented unanswerables {invented}')
+    emit('P11', 'PASS' if ok else 'FAIL', f'{asked} questions, accuracy {acc}, invented unanswerables {invented}')
 
 
 def p12_ask_ui():

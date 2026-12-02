@@ -1,0 +1,42 @@
+{
+  "generatedAt": "2026-12-02T03:13:39+00:00",
+  "provider": "gateway",
+  "model": "qwen3.8-flash-next",
+  "questions": 27,
+  "questionsAsked": 27,
+  "complete": true,
+  "meetings": 3,
+  "languages": [
+    "English",
+    "Thai"
+  ],
+  "unanswerableQuestions": 7,
+  "numericQuestions": 7,
+  "counts": {
+    "correct": 26,
+    "incomplete": 0,
+    "wrong": 0,
+    "invented": 0,
+    "ungrounded": 1,
+    "unreachable": 0
+  },
+  "accuracy": 0.963,
+  "unanswerableInvented": 0,
+  "grounding": "every claim had to appear verbatim inside the window it cited (2 lines per window)",
+  "citationGranularity": {
+    "gateway": "180s windows, because mom_pipeline.py transcribes in slices of that length",
+    "localWhisper": "per-segment anchors exist in transcript.json",
+    "note": "no transcript.txt on disk carries [hh:mm:ss] markers today"
+  },
+  "spend": {
+    "uploads": 0,
+    "requests": 27,
+    "blocked": 0,
+    "retried": 0,
+    "waits": 0,
+    "waitedSeconds": 0,
+    "fallbacks": 0,
+    "budget": 56
+  },
+  "fixturesAreSynthetic": true
+}
