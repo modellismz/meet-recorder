@@ -34,6 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var minutesText: URL?
     var process: Process?
     var questionProcess: Process?
+    /// A question runs in its own child process, outside the recording/generating phase, so it
+    /// needs its own flag: without one, Generate MoM stayed enabled while a question was in flight
+    /// and two children could write the same bundle's Python cache with the same credentials.
+    var asking = false
     var pipelineError: String?
     var captureIssue: String?
     let defaults = UserDefaults.standard
@@ -126,17 +130,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showNotes(); return true }
 
     func refresh() {
-        let idle = phase == .idle
+        let idle = phase == .idle && !asking
         record.title = phase == .recording ? "Stop & Save" : phase == .saving ? "Saving…" : "Record"
         record.isEnabled = idle || phase == .recording; record.contentTintColor = Theme.color("accent-ink"); record.bezelColor = phase == .recording ? Theme.color("danger") : Theme.accent
         clock.isHidden = phase != .recording && phase != .starting && phase != .saving
         mic.isEnabled = idle; settings.isEnabled = idle; choose.isEnabled = idle
         reveal.isEnabled = idle && selected.map { FileManager.default.fileExists(atPath: $0.path) } == true
         generate.title = notesController?.current?.mom == nil ? "Generate MoM" : "Regenerate MoM"
-        generate.isEnabled = idle && selected.map { FileManager.default.fileExists(atPath: $0.path) } == true
+        generate.isEnabled = idle && !asking && selected.map { FileManager.default.fileExists(atPath: $0.path) } == true
         copy.isEnabled = notesController?.current != nil
-        cancel.isHidden = phase != .generating && phase != .cancelling; cancel.isEnabled = phase == .generating
-        progress.isHidden = phase != .generating && phase != .cancelling
+        let cancellable = phase == .generating || asking
+        cancel.isHidden = !cancellable && phase != .cancelling; cancel.isEnabled = phase == .generating || asking
+        progress.isHidden = !cancellable && phase != .cancelling
         notesController?.setBusy(!idle)
         statusItem?.button?.contentTintColor = phase == .recording ? .systemRed : nil
     }
@@ -241,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func generateOrOpen() { runPipeline() }
     @objc func regenerate() { guard phase == .idle, selected != nil else { return }; runPipeline() }
     func runPipeline() {
-        guard phase == .idle, let audio = selected,
+        guard !asking, phase == .idle, let audio = selected,
               let python = runtime["python"], let model = runtime["model"], let codex = runtime["codex"],
               let script = Bundle.main.url(forResource: "mom_pipeline", withExtension: "py") else {
             showError(RecorderError.message("The MoM runtime is missing. Rebuild the app in its project folder.")); return
@@ -342,23 +347,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         process.environment = environment; process.standardOutput = pipe; process.standardError = pipe; process.standardInput = input
-        questionProcess = process
+        questionProcess = process; asking = true
+        status.stringValue = "Asking about this meeting…"
+        refresh()
         let request: [String: Any] = ["credentials": credentials, "fallbackOpenAI": fallback,
             "llmModels": ["gateway": defaults.string(forKey: "model.Gateway") ?? Endpoints.shared.model("llm", .gateway),
                           "openai": defaults.string(forKey: "model.OpenAI") ?? Endpoints.shared.model("llm", .openai)],
             "ask": ["question": question, "transcript": transcript, "minutes": minutes,
                     "transcriptPath": note.transcriptFile ?? ""]]
-        do {
-            let config = try JSONSerialization.data(withJSONObject: request)
-            try process.run()
-            try input.fileHandleForWriting.write(contentsOf: config)
-            try input.fileHandleForWriting.close()
-        } catch {
-            if process.isRunning { process.terminate() }
-            try? input.fileHandleForWriting.close()
-            questionProcess = nil; onRefusal(error.localizedDescription); return
-        }
+        let config: Data
+        do { config = try JSONSerialization.data(withJSONObject: request) }
+        catch { questionProcess = nil; asking = false; refresh(); onRefusal(error.localizedDescription); return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try process.run()
+                try input.fileHandleForWriting.write(contentsOf: config)
+                try input.fileHandleForWriting.close()
+            } catch {
+                if process.isRunning { process.terminate() }
+                try? input.fileHandleForWriting.close()
+                DispatchQueue.main.async {
+                    self?.questionProcess = nil; self?.asking = false; self?.refresh()
+                    onRefusal(error.localizedDescription)
+                }
+                return
+            }
             // Buffer on newlines: a JSON event can arrive in pieces, and a half-read answer event
             // would otherwise look like the endpoint having said nothing.
             var buffer = Data(), answer: [String: Any]?, failure: String?
@@ -378,14 +391,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             process.waitUntilExit()
             DispatchQueue.main.async {
-                self?.questionProcess = nil
+                self?.questionProcess = nil; self?.asking = false
+                self?.status.stringValue = self?.phase == .idle ? (self?.status.stringValue ?? "") : self?.status.stringValue ?? ""
+                self?.refresh()
                 if let answer { onAnswer(answer) }
                 else { onRefusal(failure ?? "The question could not be answered.") }
             }
         }
     }
-
-    @objc func cancelQuestion() { questionProcess?.terminate(); questionProcess = nil }
 
     func handle(_ event: [String: Any]) {
         switch event["event"] as? String {
@@ -404,6 +417,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc func cancelGeneration() {
+        if asking {
+            questionProcess?.terminate(); questionProcess = nil; asking = false
+            status.stringValue = "Question cancelled"; refresh(); return
+        }
         guard phase == .generating else { return }
         phase = .cancelling; status.stringValue = "Cancelling · keeping saved progress…"; refresh(); process?.terminate()
     }
@@ -435,9 +452,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.beginSheetModal(for: window)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if phase != .idle {
-            let alert = NSAlert(); alert.messageText = "Finish the current task first"; alert.informativeText = "Use Stop & Save while recording, or Cancel while generating MoM."; alert.runModal(); return .terminateCancel
+        if phase != .idle || asking {
+            let alert = NSAlert(); alert.messageText = "Finish the current task first"; alert.informativeText = "Use Stop & Save while recording, or Cancel while generating MoM or waiting for an answer."; alert.runModal(); return .terminateCancel
         }
+        // Nothing should be left holding a credential after the app is gone.
+        process?.terminate(); questionProcess?.terminate()
+        process = nil; questionProcess = nil
         if let controller = notesController, !controller.flush() { controller.showWindow(nil); return .terminateCancel }
         return .terminateNow
     }

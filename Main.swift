@@ -250,6 +250,10 @@ if CommandLine.arguments.contains("--format-self-test") {
     do { try notesSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--import-idempotence-self-test") {
     do { try importIdempotenceSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
+} else if let index = CommandLine.arguments.firstIndex(of: "--speech-fold"), CommandLine.arguments.count > index + 1 {
+    // Publishes the app's comparison rule so the Python score harness can prove it matches, rather
+    // than re-implementing it in Python and agreeing with itself.
+    print(MeetingQnA.speech(CommandLine.arguments[index + 1])); exit(0)
 } else if CommandLine.arguments.contains("--ask-self-test") {
     do { try askSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--config-summary") {

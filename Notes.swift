@@ -49,8 +49,10 @@ final class NotesStore {
     /// a path cannot be searched or asked about, so every read goes through here rather than
     /// `note.transcript`. Reading is cached on the file's date because search runs per keystroke.
     func transcriptText(_ note: MeetingNote) -> String? {
-        if let inline = note.transcript { return inline }
-        guard let path = note.transcriptFile else { return nil }
+        // The file beside the audio is the source. An inline copy is only a fallback for a record
+        // whose file has gone, and is never preferred, so text copied in before a regeneration cannot
+        // outlive it in search, the Transcript tab or an answer.
+        guard let path = note.transcriptFile else { return note.transcript }
         let url = URL(fileURLWithPath: path)
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         if let cached = transcriptCache[path], cached.0 == modified { return cached.1 }
@@ -217,9 +219,12 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     var askThread = ""
     var askSegments: [MeetingQnA.Segment] = []
     var askAnchors = "text"
+    /// The words the question was actually answered from. A transcript with no segment file has no
+    /// windows, but its claims still have to be checkable against something.
+    var askTranscript = ""
     var askNoteID: String?
     let boardToggle = NSSegmentedControl(labels: ["Meetings", "Actions"], trackingMode: .selectOne, target: nil, action: nil)
-    let boardScroll = NSScrollView()
+    let boardCanvas = FlippedBoardCanvas()
     let boardStack = NSStackView()
     let boardFilter = NSTextField()
     var boardData: ActionBoard?
@@ -345,16 +350,16 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         boardStack.orientation = .vertical; boardStack.alignment = .leading; boardStack.spacing = 10
         boardStack.edgeInsets = NSEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
         boardStack.translatesAutoresizingMaskIntoConstraints = false
-        let boardCanvas = FlippedBoardCanvas(); boardCanvas.addSubview(boardStack)
+        // The canvas keeps autoresizing so the outer scroll view can grow it, and rebuildBoard sets
+        // its height from the rows. Pinning all four edges of the stack to it instead fights the
+        // scroll view for the canvas's height, and a long board ends with no way to reach the bottom.
+        boardCanvas.addSubview(boardStack)
+        boardCanvas.autoresizingMask = [.width]
         NSLayoutConstraint.activate([
             boardStack.leadingAnchor.constraint(equalTo: boardCanvas.leadingAnchor),
             boardStack.trailingAnchor.constraint(equalTo: boardCanvas.trailingAnchor),
-            boardStack.topAnchor.constraint(equalTo: boardCanvas.topAnchor),
-            boardStack.bottomAnchor.constraint(equalTo: boardCanvas.bottomAnchor),
-            boardCanvas.widthAnchor.constraint(equalTo: contentScroll.widthAnchor)
+            boardStack.topAnchor.constraint(equalTo: boardCanvas.topAnchor, constant: 4)
         ])
-        boardScroll.documentView = boardCanvas; boardScroll.hasVerticalScroller = true; boardScroll.drawsBackground = false
-        boardScroll.isHidden = true
         app.progress.isIndeterminate = false; app.progress.minValue = 0; app.progress.maxValue = 1; app.progress.style = .bar; app.progress.isHidden = true
         app.status.font = Theme.font("interface", size: 11); app.status.textColor = Theme.muted; app.status.maximumNumberOfLines = 2
         message.font = Theme.font("interface", size: 10); message.textColor = Theme.muted
@@ -431,8 +436,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     /// window that could disagree with the first about what is on the board.
     @objc func boardModeChanged() {
         boardMode = boardToggle.selectedSegment == 1
-        contentScroll.documentView = boardMode ? boardScroll : editor
-        boardScroll.isHidden = !boardMode
+        contentScroll.documentView = boardMode ? boardCanvas : editor
         boardFilter.isHidden = !boardMode
         editor.isHidden = boardMode
         documentCaption.stringValue = boardMode ? "Actions · read from each meeting's structured minutes" : "Your notes"
@@ -489,6 +493,9 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
             note.font = Theme.font("interface", size: 10); note.textColor = Theme.muted; note.maximumNumberOfLines = 2
             boardStack.addArrangedSubview(note)
         }
+        boardStack.layoutSubtreeIfNeeded()
+        boardCanvas.frame = NSRect(x: 0, y: 0, width: max(contentScroll.contentSize.width, 360),
+                                   height: boardStack.fittingSize.height + 36)
         message.stringValue = "\(board.total) actions · \(board.groups.count) owner\(board.groups.count == 1 ? "" : "s")"
             + (board.skipped.isEmpty ? "" : " · \(board.skipped.count) skipped")
     }
@@ -496,7 +503,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     @objc func openBoardMeeting(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue else { return }
         boardMode = false; boardToggle.selectedSegment = 0
-        contentScroll.documentView = editor; boardScroll.isHidden = true; boardFilter.isHidden = true
+        contentScroll.documentView = editor; boardFilter.isHidden = true
         editor.isHidden = false; renderBody()
         reload(select: id)
     }
@@ -611,17 +618,28 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         }
         askSegments = store.transcriptSegments(note)
         askAnchors = store.transcriptAnchorKind(note)
+        askTranscript = transcript
+        askNoteID = note.id
         askThread = (askThread.isEmpty ? "" : askThread + "\n\n") + "Q  \(question)\n\nAsking…"
         activeTab = 3; loading = true; renderBody(); loading = false
         message.stringValue = "Asking…"
+        let asked = note.id
         app.ask(question, transcript: transcript, minutes: minutes, note: note,
-                onAnswer: { [weak self] payload in self?.receivedQuestion(question, payload) },
+                onAnswer: { [weak self] payload in self?.receivedQuestion(question, payload, asked) },
                 onRefusal: { [weak self] reason in
                     self?.askThread = (self?.askThread ?? "").replacingOccurrences(of: "\n\nAsking…", with: "")
                     self?.message.stringValue = reason
                 })
     }
-    func receivedQuestion(_ question: String, _ payload: [String: Any]) {
+    func receivedQuestion(_ question: String, _ payload: [String: Any], _ askedNoteID: String) {
+        // An answer that lands after the operator has moved to another meeting cannot be graded here:
+        // the windows and the transcript it would be checked against belong to the meeting it was
+        // asked about. Silently dropping it into the open thread would grade one meeting on another's
+        // evidence, so it is refused out loud instead.
+        guard askedNoteID == currentID, askedNoteID == askNoteID else {
+            message.stringValue = "The answer arrived after you left that meeting · ask again here"
+            return
+        }
         let answer = (payload["answer"] as? String) ?? ""
         var block = "Q  \(question)\n\nA  " + (answer.isEmpty ? "The endpoint returned nothing." : answer)
         let quotes = MeetingQnA.quotes((payload["quotes"] as? [[String: Any]]) ?? [])
@@ -631,7 +649,13 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
             for quote in quotes {
                 // Three honest states: the words are in the cited window, they are in the meeting but
                 // the citation is one slice off, or they are not in the meeting at all.
-                if MeetingQnA.grounded(quote, in: askSegments) {
+                if askSegments.isEmpty {
+                    let inTranscript = MeetingQnA.groundedInTranscript(quote, askTranscript)
+                    if inTranscript { traced += 1 } else { unsupported += 1 }
+                    block += "\n· “\(quote.quote)” — " + (inTranscript
+                        ? "in this transcript · no timestamps available"
+                        : "unsupported · these words are not in this meeting")
+                } else if MeetingQnA.grounded(quote, in: askSegments) {
                     traced += 1
                     block += "\n· “\(quote.quote)” — \(MeetingQnA.citationLabel(quote, anchors: askAnchors))"
                 } else if let found = MeetingQnA.locate(quote, in: askSegments) {

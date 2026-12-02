@@ -386,7 +386,9 @@ def run_question(args):
     language = args.language
     budget = RequestBudget(2, 'question')
     failures = []
-    for provider, model in provider_chain('llm', args.provider, args.llm_model, credentials):
+    for attempt, (provider, model) in enumerate(provider_chain('llm', args.provider, args.llm_model, credentials)):
+        if attempt:
+            budget.note_fallback()
         try:
             reply = RemoteAPI(provider, credentials, budget).chat_schema(
                 model, question_prompt(question, minutes, windows, language), QUESTION_SCHEMA)
@@ -396,8 +398,10 @@ def run_question(args):
         by_index = {item['index']: item for item in windows}
         quotes = []
         for entry in (reply.get('quotes') or []):
-            window = by_index.get(entry.get('segment'))
-            # A quote the model attributed to a segment that does not exist cites nothing.
+            window = by_index.get(entry.get('segment')) if anchor == 'json' else None
+            # A quote the model attributed to a segment that does not exist cites nothing, and a
+            # transcript with no anchors cannot support a window at all: its segments were never
+            # timed, so the only honest label is 'no timestamps available'.
             quotes.append({'quote': str(entry.get('quote') or ''), 'segment': entry.get('segment'),
                            'window': [window['start'], window['end']] if window else None})
         emit('complete', answer=str(reply.get('answer') or ''), answered=bool(reply.get('answered')),

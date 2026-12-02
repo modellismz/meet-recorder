@@ -52,9 +52,19 @@ enum ActionBoardLoader {
     }
 
     static func load(_ notes: [MeetingNote]) -> ActionBoard {
+        // One set of actions per minutes file. The list shows one row per recording, but the store can
+        // still hold several records for the same minutes until the migration runs, and each of them
+        // adds the very same actions: measured with two records over one MoM.json, the board reported
+        // the same action twice and told its owner they had twice the work.
+        var keepers: [String: MeetingNote] = [:]
+        for note in notes {
+            guard let file = minutesFile(for: note) else { continue }
+            if let held = keepers[file.path], held.updated >= note.updated { continue }
+            keepers[file.path] = note
+        }
         var items: [ActionItem] = []
         var skipped: [String] = []
-        for note in notes {
+        for note in keepers.values.sorted(by: { $0.updated > $1.updated }) {
             guard let file = minutesFile(for: note) else { continue }
             guard FileManager.default.fileExists(atPath: file.path) else { continue }
             guard let data = try? Data(contentsOf: file),

@@ -7,6 +7,7 @@ quietly lies to you, and both are checked here with hand-written replies.
 """
 import importlib.util
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -147,6 +148,29 @@ class Grading(unittest.TestCase):
                                              [{'quote': 'กำหนดส่งงานคือวันที่ 12 ธันวาคม นี้เท่านั้น เลื่อนไม่ได้แล้ว',
                                                'chunk': 0}]), lines)
         self.assertEqual(verdict, 'correct')
+
+
+    def test_the_app_and_the_harness_fold_text_the_same_way(self):
+        """The app and this harness must agree on what counts as the same words.
+
+        The app decides, at the moment an operator reads an answer, whether a quote is verbatim
+        evidence. This harness decides, after the fact, whether the same quote was grounded. If the two
+        folds differ, a meeting in Greek or Cyrillic reads as evidence in the app and as invention
+        here. So the app's own rule is run over the same strings and compared, rather than this file
+        re-implementing it and agreeing with itself.
+        """
+        binary = root / 'Meet Recorder.app/Contents/MacOS/MeetRecorder'
+        if not binary.exists():
+            self.skipTest('no built binary, run zsh build.sh first')
+        for text in ['งบประมาณ 18000 บาท', 'The budget is 18,000 baht.', 'café 18,000',
+                     'Nid (Platform)', 'Αθήνα 25', 'Москва 1 000 000', 'ตัดรอบวันศุกร์ 3pm',
+                     'Aa Bb 09 00 !!??', '']:
+            with self.subTest(text=text[:24]):
+                shown = subprocess.run([str(binary), '--speech-fold', text], capture_output=True,
+                                       text=True, timeout=25)
+                self.assertEqual(shown.returncode, 0, shown.stderr)
+                self.assertEqual(shown.stdout.strip(), ask.speech(text),
+                                 'the app and the harness disagree about what counts as the same words')
 
 
 class ScoreSheet(unittest.TestCase):

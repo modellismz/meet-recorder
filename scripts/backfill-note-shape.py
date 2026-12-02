@@ -53,10 +53,13 @@ def audit():
 
 
 def app_running():
-    found = subprocess.run(['pgrep', '-x', BINARY], capture_output=True, text=True).stdout.split()
-    if found:
-        return found
-    return subprocess.run(['pgrep', '-f', f'{BINARY}.app'], capture_output=True, text=True).stdout.split()
+    """PIDs of the running app, matched on the executable name.
+
+    Matching the bundle name as well was tried and dropped: the bundle is `Meet Recorder.app`, with
+    a space, so a pattern built from the executable name never matched it, and a looser match would
+    fire on any command line that happens to contain the word.
+    """
+    return subprocess.run(['pgrep', '-x', BINARY], capture_output=True, text=True).stdout.split()
 
 
 def to_reference(seconds):
@@ -314,7 +317,9 @@ def main(argv):
         newest = by_id[item['minutesFrom']] if item['minutesFrom'] else None
         merge(keep, others, newest)
         shape(keep, fill)
-        keep['updated'] = reference_now()
+        # merge() already set `updated` to the newest value the group held. Bumping it to now
+        # would tell the action board the app edited this meeting just now, which it did not,
+        # and would mark every merged meeting 'possibly stale' forever.
         (store / (keep['id'] + '.json')).write_text(json.dumps(clean(keep), ensure_ascii=False))
         for other in others:
             source = store / (other['id'] + '.json')

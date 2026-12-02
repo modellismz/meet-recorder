@@ -66,8 +66,15 @@ enum MeetingQnA {
     /// words and repeats them differently on every pass, so comparing exact characters would call
     /// real speech unsupported. Whitespace and punctuation carry nothing in what was said.
     static func speech(_ text: String) -> String {
-        String(String(normalized(text).unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
-            .map { Character($0) }))
+        // Letters, digits, and the whole Thai block. Foundation's `alphanumerics` is `IsAlphabetic`,
+        // which admits combining marks in some scripts and not in others, so leaning on it made this
+        // rule and the harness's Python rule disagree on Thai — the one language this product exists
+        // for. Naming the alphabet keeps both sides honest; tests/test_ask_eval.py runs them over the
+        // same strings and fails if they ever part again.
+        normalized(text).unicodeScalars.filter {
+            CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0)
+                || (0x0E00...0x0E7F).contains($0.value)
+        }.map { String($0) }.joined()
     }
 
     static func segments(from transcriptJSON: Data?) -> [Segment] {
@@ -90,7 +97,9 @@ enum MeetingQnA {
 
     /// Where a claim came from, in the units the store can actually support.
     static func citationLabel(_ quote: Quote, anchors: String) -> String {
-        guard let window = quote.window, window.count == 2 else {
+        // Only the segment json can support a window. A zero-length window is the pipeline saying it
+        // has no anchors at all, not a meeting that began and ended at midnight.
+        guard anchors == "json", let window = quote.window, window.count == 2, window[1] > window[0] else {
             return anchors == "json" ? "segment \(quote.segment) · the cited segment is not in this transcript"
                                      : "no timestamps available for this transcript"
         }
@@ -98,17 +107,23 @@ enum MeetingQnA {
         return "window \(clock(window[0]))–\(clock(window[1]))" + (width.isEmpty ? "" : " · about \(width) of speech")
     }
 
+    /// A quote with no words in it proves nothing. `"some text".contains("")` is true, so an empty
+    /// fold would otherwise make "!!!" acceptable verbatim evidence.
+    static func groundedInTranscript(_ quote: Quote, _ transcript: String) -> Bool {
+        let wanted = speech(quote.quote)
+        return !wanted.isEmpty && speech(transcript).contains(wanted)
+    }
+
     /// The claim stands only if its words are inside the window it cites.
     static func grounded(_ quote: Quote, in segments: [Segment]) -> Bool {
-        guard let segment = segments.first(where: { $0.index == quote.segment }),
-              !quote.quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return speech(segment.text).contains(speech(quote.quote))
+        guard let segment = segments.first(where: { $0.index == quote.segment }) else { return false }
+        return groundedInTranscript(quote, segment.text)
     }
 
     /// Where those words were actually said, which is not always where the endpoint said they were.
     static func locate(_ quote: Quote, in segments: [Segment]) -> Segment? {
-        guard !quote.quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let wanted = speech(quote.quote)
+        guard !wanted.isEmpty else { return nil }
         return segments.first { speech($0.text).contains(wanted) }
     }
 
@@ -153,6 +168,17 @@ func askSelfTest() throws {
     else { throw RecorderError.message("a quote cited to the wrong window was not located where it was said") }
     guard MeetingQnA.locate(MeetingQnA.Quote(quote: "nothing like this was said", segment: 1, window: nil), in: segments) == nil
     else { throw RecorderError.message("words that are not in the meeting were located anyway") }
+
+    let punctuation = MeetingQnA.Quote(quote: "!!!", segment: 1, window: [180, 360])
+    guard !MeetingQnA.grounded(punctuation, in: segments), MeetingQnA.locate(punctuation, in: segments) == nil,
+          !MeetingQnA.groundedInTranscript(punctuation, "anything at all")
+    else { throw RecorderError.message("a quote with no words in it was accepted as evidence") }
+    let unanchored = MeetingQnA.Quote(quote: "The cut-off is Thursday at 3 pm.", segment: 0, window: [0, 0])
+    guard MeetingQnA.citationLabel(unanchored, anchors: "text").contains("no timestamps available")
+    else { throw RecorderError.message("a transcript with no anchors was labelled as a window") }
+    guard MeetingQnA.groundedInTranscript(MeetingQnA.Quote(quote: "18 000 baht", segment: 0, window: nil),
+                                          "The CDN bill is 18,000 baht a month.")
+    else { throw RecorderError.message("an inline transcript could not be checked for a quote") }
 
     let spelled = MeetingQnA.Quote(quote: "18 000 baht", segment: 1, window: [180, 360])
     guard MeetingQnA.grounded(spelled, in: segments) else { throw RecorderError.message("a number written another way failed") }

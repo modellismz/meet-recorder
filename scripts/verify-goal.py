@@ -39,18 +39,27 @@ def parse_count(out):
     return int(m.group(1)) if m else 0
 
 
+def suite_verdict(pid, issue, out, returncode, label, minimum=0):
+    """Turn a unittest run into a verdict, treating an empty or wholly skipped run as no evidence."""
+    n = parse_count(out)
+    if returncode == 5 or n == 0:
+        return emit(pid, 'PENDING', f'{issue} no {label} cases run yet')
+    skipped = re.search(r'skipped=(\d+)', out)
+    skips = int(skipped.group(1)) if skipped else 0
+    note = f'{n} {label} cases, exit {returncode}' + (f', {skips} skipped' if skips else '')
+    if returncode != 0:
+        tail = [line for line in out.splitlines() if line.strip()][-2:]
+        return emit(pid, 'FAIL', note + ' :: ' + ' | '.join(tail))
+    if skips >= n:
+        return emit(pid, 'FAIL', f'all {n} {label} cases skipped, nothing was verified')
+    if n < minimum:
+        return emit(pid, 'FAIL', f'only {n} {label} cases, {minimum} required')
+    emit(pid, 'PASS', note)
+
+
 def p1_suite():
     r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v'])
-    combined = r.stdout + r.stderr
-    n = parse_count(combined)
-    if r.returncode == 5:
-        return emit('P1', 'PENDING', '#1 the suite still runs 0 tests')
-    if r.returncode == 0 and n >= MIN_TESTS:
-        return emit('P1', 'PASS', f'{n} tests green')
-    if n < MIN_TESTS:
-        return emit('P1', 'FAIL', f'only {n} tests, {MIN_TESTS} required, exit {r.returncode}')
-    tail = [l for l in combined.splitlines() if l.strip()][-4:]
-    return emit('P1', 'FAIL', f'exit {r.returncode} :: ' + ' | '.join(tail))
+    suite_verdict('P1', '#1', r.stdout + r.stderr, r.returncode, 'suite', MIN_TESTS)
 
 
 def p2_compile():
@@ -93,8 +102,11 @@ def p5_signature():
     r = run(['codesign', '--verify', '--strict', '--verbose=2', str(APP)])
     out = r.stdout + r.stderr
     if r.returncode == 0 and BIN.exists():
-        ident = run(['codesign', '-dr', '-', str(APP)]).stdout + run(['codesign', '-dvv', str(APP)], ).stderr
-        return emit('P5', 'PASS', 'signature verifies' + (' and DR matches' if 'satisfies its Designated Requirement' in out else ''))
+        if 'satisfies its Designated Requirement' not in out:
+            # The binary was rebuilt after signing, or something inside it changed. The release
+            # claim depends on the designated requirement, not just on a signature that parses.
+            return emit('P5', 'FAIL', 'signature verifies but the designated requirement does not match')
+        return emit('P5', 'PASS', 'signature verifies and the designated requirement matches')
     emit('P5', 'FAIL', out.strip()[-300:] or 'binary missing')
 
 
@@ -143,11 +155,7 @@ def p9_budget():
     if not suite.exists():
         return emit('P9', 'PENDING', '#4 no budget test file yet')
     r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_request_budget.py'])
-    out = r.stdout + r.stderr
-    n = parse_count(out)
-    if r.returncode == 5 or n == 0:
-        return emit('P9', 'PENDING', '#4 the budget test is not a real case yet')
-    emit('P9', 'PASS' if r.returncode == 0 else 'FAIL', f'{n} budget cases, exit {r.returncode}')
+    suite_verdict('P9', '#4', r.stdout + r.stderr, r.returncode, 'budget')
 
 
 def p10_provenance():
@@ -176,35 +184,30 @@ def p11_ask_score():
 
 
 def p12_ask_ui():
-    text = (ROOT / 'Notes.swift').read_text()
-    if 'askForQuestion' not in text:
+    if not (ROOT / 'Ask.swift').exists():
         return emit('P12', 'PENDING', '#6 the ask tab does not exist yet')
-    ok = 'too long for one question' in text or 'overCap' in text
-    emit('P12', 'PASS' if ok else 'FAIL', 'ask tab present and refuses over-cap meetings' if ok
-         else 'ask tab present but the over-cap refusal is missing')
+    if not BIN.exists():
+        return emit('P12', 'PENDING', '#6 build has not been run')
+    r = run([str(BIN), '--ask-self-test'], timeout=40)
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode == 124 or 'Unknown option' in out:
+        return emit('P12', 'PENDING', '#6 the ask self-test flag does not exist yet')
+    if r.returncode != 0:
+        return emit('P12', 'FAIL', out[-240:] or f'exit {r.returncode}')
+    text = (ROOT / 'Notes.swift').read_text()
+    if not ('overCap' in text and 'AskState' in text and 'askForQuestion' in text):
+        return emit('P12', 'FAIL', 'the Q&A logic passes but the ask tab is not wired into the note view')
+    emit('P12', 'PASS', out[-160:] + ' · ask tab wired, over-cap refusal present')
 
 
 def p13_board():
     r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_action_board.py'])
-    out = r.stdout + r.stderr
-    n = parse_count(out)
-    if r.returncode == 5 or n == 0:
-        return emit('P13', 'PENDING', '#7 no action board cases yet')
-    # These cases drive the built binary, and a skipped case proves nothing. If all of them skipped
-    # there is no app to test, which is not a pass.
-    skipped = re.search(r'skipped=(\d+)', out)
-    if r.returncode == 0 and skipped and int(skipped.group(1)) >= n:
-        return emit('P13', 'FAIL', f'all {n} board cases skipped, nothing was verified')
-    emit('P13', 'PASS' if r.returncode == 0 else 'FAIL',
-         f'{n} board cases, exit {r.returncode}' + (f', {skipped.group(1)} skipped' if skipped else ''))
+    suite_verdict('P13', '#7', r.stdout + r.stderr, r.returncode, 'board')
 
 
 def p14_unconfigured():
     r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_endpoints_config.py'])
-    n = parse_count(r.stdout + r.stderr)
-    if r.returncode == 5 or n == 0:
-        return emit('P14', 'PENDING', '#8 no endpoint config cases yet')
-    emit('P14', 'PASS' if r.returncode == 0 else 'FAIL', f'{n} endpoint cases, exit {r.returncode}')
+    suite_verdict('P14', '#8', r.stdout + r.stderr, r.returncode, 'endpoint')
 
 
 def p15_review():
@@ -213,8 +216,13 @@ def p15_review():
         return emit('P15', 'PENDING', '#9 no review document yet')
     open_items = re.findall(r'^\s*-\s*\[[ x]\]\s*(MF-\d+)', doc.read_text(), re.M)
     unchecked = re.findall(r'^- \[ \]\s*(MF-\d+)', doc.read_text(), re.M)
-    emit('P15', 'PASS' if not unchecked else 'FAIL',
-         f'{len(unchecked)} unresolved must-fix findings' if unchecked else 'no unresolved must-fix findings')
+    if unchecked:
+        return emit('P15', 'FAIL', f'{len(unchecked)} unresolved must-fix findings')
+    # The plan asked for a second, independent opinion. One pass is not that, so the predicate does
+    # not wave the document through until the second one has actually been recorded.
+    if 'Claude Code second pass completed' not in doc.read_text():
+        return emit('P15', 'PENDING', '#9 one review pass landed; the independent second one has not')
+    emit('P15', 'PASS', 'no unresolved must-fix findings, and both review passes are recorded')
 
 
 def p17_bundle_integrity():

@@ -165,21 +165,29 @@ def speech(text):
     A Thai ASR slice inserts spaces in the middle of words and repeats them differently every pass,
     so comparing the exact characters of a quote would call real speech unsupported. Whitespace and
     punctuation carry no meaning in what was said; word order and the words themselves do.
+
+    The alphabet is named, not inherited from a library: letters, digits, and the whole Thai block.
+    Python's `str.isalnum()` is category-based, so it drops the Thai vowel and tone marks that carry
+    the meaning of a Thai word, while the app kept them — which meant a real Thai quote could read as
+    verbatim evidence in the app and as invention here. tests/test_ask_eval.py runs both sides over the
+    same strings rather than trusting this comment.
     """
-    return re.sub(r'[^0-9a-z\u0e00-\u0e7f]+', '', normalise(text))
+    return ''.join(ch for ch in normalise(text)
+                   if ch.isalnum() or '\u0e00' <= ch <= '\u0e7f')
 
 
 def quote_inside(quote, lines, window, per=2):
     """The quote has to appear in the window it cites, not merely somewhere in the meeting."""
     hit = next((item for item in windows(lines, per) if item['index'] == window), None)
-    if hit is None or not str(quote or '').strip():
+    # An empty fold would match anything, because '' in text is True in Python.
+    if hit is None or not speech(quote):
         return False
     return speech(quote) in speech(' '.join(hit['lines']))
 
 
 def quote_window(quote, lines, per=2):
     """Which window the words really came from, or None if the meeting never said them."""
-    if not str(quote or '').strip():
+    if not speech(quote):
         return None
     for item in windows(lines, per):
         if speech(quote) in speech(' '.join(item['lines'])):
@@ -228,7 +236,9 @@ def run(provider, model, credentials, per=2, verbose=False, attempts=2):
     for item in questions():
         lines, language = meetings[item['meeting']][0], meetings[item['meeting']][1]
         reply, last = None, None
-        for _ in range(attempts):
+        for attempt in range(attempts):
+            if attempt:
+                budget.note_fallback()
             try:
                 reply = ask_one(provider, model, credentials, item['ask'], lines, language, budget)
                 break
