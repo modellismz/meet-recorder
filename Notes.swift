@@ -216,7 +216,8 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     let tabs = QuietTabs(labels: ["Notes", "Transcript", "MoM", "Ask"], trackingMode: .selectOne, target: nil, action: nil)
     let askField = NSTextField()
     let askButton = NSButton(title: "Ask", target: nil, action: nil)
-    var askThread = ""
+    let askBar = NSStackView()
+    var askTurns: [AskTurn] = []
     var askSegments: [MeetingQnA.Segment] = []
     var askAnchors = "text"
     /// The words the question was actually answered from. A transcript with no segment file has no
@@ -229,7 +230,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     let boardFilter = NSTextField()
     var boardData: ActionBoard?
     var boardMode = false
-    let askInvitation = "Ask one question about this meeting.\n\nEvery claim in an answer has to appear in the transcript, and each one names the window it came from. Where the gateway transcribed the audio, that window is about three minutes wide, because that is how the audio was sliced."
+    let askInvitation = "Ask about this meeting. Every claim in an answer is checked against the transcript, and the colour on each one says whether it held up."
     let newButton = NSButton(title: "New meeting", target: nil, action: nil)
     let live = NSButton(checkboxWithTitle: "Live translation", target: nil, action: nil)
     let liveProvider = NSPopUpButton()
@@ -336,17 +337,28 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         sourceButton.target = self; sourceButton.action = #selector(openSource)
         documentCaption.font = Theme.font("interface", size: 11); documentCaption.textColor = Theme.muted
         let bodySpace = NSView(); bodySpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        askField.placeholderString = "Ask something about this meeting"
-        askField.font = Theme.font("interface", size: 12); askField.setAccessibilityLabel("Question about this meeting")
-        askField.translatesAutoresizingMaskIntoConstraints = false; askField.widthAnchor.constraint(equalToConstant: 320).isActive = true
-        Theme.button(askButton); askButton.target = self; askButton.action = #selector(askForQuestion); askButton.toolTip = "Ask one question about this meeting"
-        askField.isHidden = true; askButton.isHidden = true
         boardFilter.placeholderString = "Filter actions"
         boardFilter.font = Theme.font("interface", size: 12); boardFilter.delegate = self
         boardFilter.setAccessibilityLabel("Filter the action board")
         boardFilter.translatesAutoresizingMaskIntoConstraints = false; boardFilter.widthAnchor.constraint(equalToConstant: 240).isActive = true
         boardFilter.isHidden = true
-        let documentTools = NSStackView(views: [documentCaption, bodySpace, askField, askButton, boardFilter, app.generate, app.cancel]); documentTools.spacing = 8
+        let documentTools = NSStackView(views: [documentCaption, bodySpace, boardFilter, app.generate, app.cancel]); documentTools.spacing = 8
+        askField.placeholderString = "Ask about this meeting · press Return to send"
+        askField.font = Theme.font("interface", size: 13); askField.setAccessibilityLabel("Question about this meeting")
+        askField.target = self; askField.action = #selector(askForQuestion)
+        askField.focusRingType = .default
+        askField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        Theme.button(askButton, primary: true)
+        askButton.target = self; askButton.action = #selector(askForQuestion)
+        askButton.toolTip = "Ask this question about this meeting"
+        askBar.orientation = .vertical; askBar.alignment = .leading; askBar.spacing = 6
+        askBar.translatesAutoresizingMaskIntoConstraints = false
+        askBar.isHidden = true
+        let askRow = NSStackView(views: [askField, askButton]); askRow.spacing = 8
+        askRow.translatesAutoresizingMaskIntoConstraints = false
+        askField.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
+        askRow.widthAnchor.constraint(equalTo: askBar.widthAnchor, constant: -32).isActive = true
+        askBar.addArrangedSubview(askRow)
         boardStack.orientation = .vertical; boardStack.alignment = .leading; boardStack.spacing = 10
         boardStack.edgeInsets = NSEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
         boardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -366,7 +378,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         let footerSpace = NSView(); footerSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let footer = NSStackView(views: [app.status, footerSpace, message]); footer.spacing = 12
         let separator = NSBox(); separator.boxType = .separator; separator.borderColor = Theme.color("rule")
-        let detail = NSStackView(views: [top, metadata, toolbar, separator, documentTools, contentScroll, app.progress, footer]); detail.orientation = .vertical; detail.alignment = .leading; detail.spacing = Theme.number("space-md"); detail.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(detail)
+        let detail = NSStackView(views: [top, metadata, toolbar, separator, documentTools, contentScroll, askBar, app.progress, footer]); detail.orientation = .vertical; detail.alignment = .leading; detail.spacing = Theme.number("space-md"); detail.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(detail)
         for view in [listScroll, contentScroll] { view.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             sidebarSurface.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebarSurface.topAnchor.constraint(equalTo: root.topAnchor), sidebarSurface.bottomAnchor.constraint(equalTo: root.bottomAnchor), sidebarSurface.widthAnchor.constraint(equalToConstant: 240),
@@ -374,7 +386,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
             detail.leadingAnchor.constraint(equalTo: sidebarSurface.trailingAnchor, constant: 32), detail.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -32), detail.topAnchor.constraint(equalTo: root.topAnchor, constant: 24), detail.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             search.widthAnchor.constraint(equalTo: sidebar.widthAnchor), listScroll.widthAnchor.constraint(equalTo: sidebar.widthAnchor)
         ])
-        for view in [top, metadata, toolbar, separator, documentTools, contentScroll, app.progress, footer] { view.translatesAutoresizingMaskIntoConstraints = false; view.widthAnchor.constraint(equalTo: detail.widthAnchor).isActive = true }
+        for view in [top, metadata, toolbar, separator, documentTools, contentScroll, askBar, app.progress, footer] { view.translatesAutoresizingMaskIntoConstraints = false; view.widthAnchor.constraint(equalTo: detail.widthAnchor).isActive = true }
         window.center(); refreshModelChoices(); reload(select: app.defaults.string(forKey: "lastNoteID")); updatePrivacy()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -410,7 +422,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         titleField.isEnabled = note != nil; attendees.isEnabled = note != nil
         meta.stringValue = note.map { Theme.date($0) + Media.lengthSuffix($0.audioDuration) } ?? "Your meeting workspace"
         if let audio = note?.audio { app?.select(URL(fileURLWithPath: audio)) } else { app?.selected = nil; app?.minutes = nil; app?.minutesText = nil; app?.refresh() }
-        if currentID != askNoteID { askThread = ""; askNoteID = currentID; askSegments = []; askAnchors = note.map(store.transcriptAnchorKind) ?? "text" }
+        if currentID != askNoteID { askTurns = []; askNoteID = currentID; askSegments = []; askAnchors = note.map(store.transcriptAnchorKind) ?? "text" }
         renderBody(); editor.undoManager?.removeAllActions(); dirty = false
         sourceButton.isEnabled = note?.sourceHTML.map { FileManager.default.fileExists(atPath: $0) } ?? false
         message.stringValue = note == nil ? (search.stringValue.isEmpty ? "Create a meeting to start taking notes" : "No matching meetings") : "Saved locally"
@@ -422,13 +434,15 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         if activeTab == 0 { formatted = DocumentFormatter.plain(note?.body ?? "") }
         else if activeTab == 1 { formatted = DocumentFormatter.transcript(note.flatMap(store.transcriptText) ?? "", translation: note?.translation ?? "") }
         else if activeTab == 2 { formatted = DocumentFormatter.minutes(note?.mom ?? "Generate meeting minutes when your recording is ready.", title: note?.title ?? "") }
-        else { formatted = DocumentFormatter.plain(askThread.isEmpty ? askInvitation : askThread) }
+        else { formatted = FormattedDocument(text: AskChat.render(askTurns, invitation: askInvitation)) }
         renderedPrefix = formatted.prefix
         editor.textStorage?.setAttributedString(formatted.text); editor.typingAttributes = DocumentFormatter.base
         editor.isEditable = note != nil && (activeTab == 0 || (activeTab == 2 && note?.mom != nil))
         editor.setAccessibilityLabel(["Meeting notes", "Meeting transcript", "Meeting minutes", "Answers about this meeting"][activeTab])
         documentCaption.stringValue = ["Your notes", "Transcript", "Draft · review before sharing", "Answers · citations checked"][activeTab]
-        askField.isHidden = activeTab != 3; askButton.isHidden = activeTab != 3 || note == nil
+        askBar.isHidden = activeTab != 3
+        askButton.isEnabled = note != nil && !askTurns.contains { $0.pending }
+        if activeTab == 3 && note != nil { window?.makeFirstResponder(askField) }
         app?.generate.isHidden = activeTab != 2 && note?.mom != nil
     }
     /// The board reads every meeting's structured minutes, so it is cross-meeting and does not
@@ -620,14 +634,17 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         askAnchors = store.transcriptAnchorKind(note)
         askTranscript = transcript
         askNoteID = note.id
-        askThread = (askThread.isEmpty ? "" : askThread + "\n\n") + "Q  \(question)\n\nAsking…"
+        askTurns.append(AskTurn(question: question, pending: true))
         activeTab = 3; loading = true; renderBody(); loading = false
         message.stringValue = "Asking…"
         let asked = note.id
         app.ask(question, transcript: transcript, minutes: minutes, note: note,
                 onAnswer: { [weak self] payload in self?.receivedQuestion(question, payload, asked) },
                 onRefusal: { [weak self] reason in
-                    self?.askThread = (self?.askThread ?? "").replacingOccurrences(of: "\n\nAsking…", with: "")
+                    if let last = self?.askTurns.indices.last, self?.askTurns[last].pending == true {
+                        self?.askTurns.remove(at: last)
+                    }
+                    self?.renderBody()
                     self?.message.stringValue = reason
                 })
     }
@@ -641,38 +658,42 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
             return
         }
         let answer = (payload["answer"] as? String) ?? ""
-        var block = "Q  \(question)\n\nA  " + (answer.isEmpty ? "The endpoint returned nothing." : answer)
+        var turn = AskTurn(question: question, answer: answer.isEmpty ? "The endpoint returned nothing." : answer)
+        turn.pending = false
         let quotes = MeetingQnA.quotes((payload["quotes"] as? [[String: Any]]) ?? [])
         var traced = 0, corrected = 0, unsupported = 0
-        if !quotes.isEmpty {
-            block += "\n\nFrom the transcript"
-            for quote in quotes {
-                // Three honest states: the words are in the cited window, they are in the meeting but
-                // the citation is one slice off, or they are not in the meeting at all.
-                if askSegments.isEmpty {
-                    let inTranscript = MeetingQnA.groundedInTranscript(quote, askTranscript)
-                    if inTranscript { traced += 1 } else { unsupported += 1 }
-                    block += "\n· “\(quote.quote)” — " + (inTranscript
-                        ? "in this transcript · no timestamps available"
-                        : "unsupported · these words are not in this meeting")
-                } else if MeetingQnA.grounded(quote, in: askSegments) {
-                    traced += 1
-                    block += "\n· “\(quote.quote)” — \(MeetingQnA.citationLabel(quote, anchors: askAnchors))"
-                } else if let found = MeetingQnA.locate(quote, in: askSegments) {
-                    corrected += 1
-                    block += "\n· “\(quote.quote)” — \(MeetingQnA.windowLabel(found)) · the answer cited \(MeetingQnA.citationLabel(quote, anchors: askAnchors))"
-                } else {
-                    unsupported += 1
-                    block += "\n· “\(quote.quote)” — unsupported · these words are not in this meeting"
-                }
+        for quote in quotes {
+            // Three honest states: the words are in the cited window, they are in the meeting but
+            // the citation is one slice off, or they are not in the meeting at all.
+            if askSegments.isEmpty {
+                let inTranscript = MeetingQnA.groundedInTranscript(quote, askTranscript)
+                if inTranscript { traced += 1 } else { unsupported += 1 }
+                turn.cites.append((quote.quote, inTranscript ? "this transcript has no timestamps" : "",
+                                   inTranscript ? "no timestamps" : "unsupported"))
+            } else if MeetingQnA.grounded(quote, in: askSegments) {
+                traced += 1
+                turn.cites.append((quote.quote, MeetingQnA.citationLabel(quote, anchors: askAnchors), "traced"))
+            } else if let found = MeetingQnA.locate(quote, in: askSegments) {
+                corrected += 1
+                turn.cites.append((quote.quote, "found at \(MeetingQnA.windowLabel(found)), answer cited "
+                                   + MeetingQnA.citationLabel(quote, anchors: askAnchors), "wrong window"))
+            } else {
+                unsupported += 1
+                turn.cites.append((quote.quote, "", "unsupported"))
             }
-        } else if payload["answered"] as? Bool != false {
-            block += "\n\nUnsupported · the answer cites nothing from the transcript"
         }
+        if quotes.isEmpty && payload["answered"] as? Bool != false {
+            unsupported += 1
+            turn.cites.append(("the answer cites nothing from the transcript", "", "unsupported"))
+        }
+        var tally = "\(traced) of \(quotes.count) claims traced to their window"
+        if corrected > 0 { tally += " · \(corrected) cited to the wrong slice" }
+        if unsupported > 0 { tally += " · \(unsupported) unsupported" }
+        turn.tally = tally
         if let spend = payload["spend"] as? [String: Any], let requests = spend["requests"] as? Int {
-            block += "\n\n\(requests) request\(requests == 1 ? "" : "s") · \((payload["provider"] as? String) ?? "") · \((payload["model"] as? String) ?? "")"
+            turn.cost = "\(requests) request\(requests == 1 ? "" : "s") · \((payload["provider"] as? String) ?? "") · \((payload["model"] as? String) ?? "")"
         }
-        askThread = askThread.replacingOccurrences(of: "\n\nAsking…", with: "\n\n" + block)
+        if let last = askTurns.lastIndex(where: { $0.pending }) { askTurns[last] = turn } else { askTurns.append(turn) }
         var summary = "\(traced) of \(quotes.count) claims traced to their window"
         if corrected > 0 { summary += " · \(corrected) cited to the wrong slice" }
         if unsupported > 0 { summary += " · \(unsupported) unsupported" }

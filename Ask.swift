@@ -7,6 +7,96 @@ import Foundation
 /// transcript.json knows that a stretch of speech sits inside a 180 second transcription slice. So a
 /// citation here names a window, never a second, and a claim whose quote cannot be found inside that
 /// window is shown as unsupported rather than as an answer.
+
+/// One exchange in the Ask conversation: what was asked, what came back, and whether each claim in
+/// the answer could be found in the transcript.
+struct AskTurn {
+    var question: String
+    var answer = ""
+    var pending = false
+    /// (quote, where it came from, one of: traced, wrong window, unsupported, no timestamps)
+    var cites: [(quote: String, label: String, status: String)] = []
+    var tally = ""
+    var cost = ""
+}
+
+/// Draws the conversation so it can be read the way a person reads an answer: the reply first and
+/// largest, the evidence underneath it smaller, and each piece of evidence carrying its own verdict.
+/// Plain text made every line the same weight, which buried the answer under its own footnotes.
+enum AskChat {
+    static func render(_ turns: [AskTurn], invitation: String) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        if turns.isEmpty { out.append(invitation, Theme.font("interface", size: 13), Theme.color("muted")); return out }
+        for turn in turns {
+            out.append("\n", Theme.font("interface", size: 13), Theme.color("muted"), spaceBefore: 6)
+            out.append(turn.question, Theme.font("interface", size: 13), Theme.color("accent-ink"),
+                       alignment: .right, spaceBefore: 2, indent: 96)
+            if turn.pending {
+                out.append("Searching this meeting's transcript…", Theme.font("interface", size: 12),
+                           Theme.color("muted"), spaceBefore: 6)
+                continue
+            }
+            let lines = turn.answer.split(separator: "\\n", omittingEmptySubsequences: true).map(String.init)
+            for (index, line) in lines.enumerated() {
+                if line.hasPrefix("· ") || line.hasPrefix("- ") {
+                    out.append("  " + line, Theme.font("interface", size: 12.5), Theme.color("ink"),
+                               spaceBefore: 3, hanging: true)
+                } else {
+                    out.append(line, index == 0 ? Theme.font("interface", size: 14) : Theme.font("interface", size: 12.5),
+                               index == 0 ? Theme.color("ink") : Theme.color("muted"),
+                               spaceBefore: index == 0 ? 8 : 4)
+                }
+            }
+            if !turn.cites.isEmpty {
+                out.append("Evidence", Theme.font("interface", size: 11), Theme.color("muted"), spaceBefore: 10)
+                for cite in turn.cites {
+                    out.append(cite.quote, Theme.font("interface", size: 12), Theme.color("muted"),
+                               spaceBefore: 5, indent: 12)
+                    out.append(" " + cite.status.uppercased(), Theme.font("interface", size: 10),
+                               Theme.color("ink"), background: AskChat.tint(cite.status))
+                    if !cite.label.isEmpty {
+                        out.append("  " + cite.label, Theme.font("interface", size: 11), Theme.color("muted"))
+                    }
+                }
+            }
+            if !turn.tally.isEmpty {
+                out.append(turn.tally + (turn.cost.isEmpty ? "" : "  ·  " + turn.cost),
+                           Theme.font("interface", size: 11), Theme.color("muted"), spaceBefore: 8)
+            }
+        }
+        return out
+    }
+
+    /// The verdict on a claim is the one thing worth colouring: accent means the words are where the
+    /// answer said they were, danger means the meeting never said them.
+    static func tint(_ status: String) -> NSColor {
+        // Two colours only, both tokens: the accent for a claim that held, danger for one that did
+        // not. A third colour for "cited one slice off" would read as a verdict of its own when the
+        // words really were said, just elsewhere.
+        switch status {
+        case "traced": return Theme.color("accent").withAlphaComponent(0.18)
+        case "unsupported": return Theme.color("danger").withAlphaComponent(0.18)
+        default: return Theme.color("rule")
+        }
+    }
+}
+
+private extension NSMutableAttributedString {
+    func append(_ text: String, _ font: NSFont, _ color: NSColor, alignment: NSTextAlignment = .natural,
+                spaceBefore: CGFloat = 0, indent: CGFloat = 0, hanging: Bool = false, background: NSColor? = nil) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = alignment
+        style.headIndent = indent + (hanging ? 12 : 0)
+        style.firstLineHeadIndent = hanging ? indent + 12 : indent
+        style.paragraphSpacingBefore = spaceBefore
+        style.lineSpacing = 2
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color,
+                                                         .paragraphStyle: style]
+        if let background { attributes[.backgroundColor] = background }
+        append(NSAttributedString(string: text, attributes: attributes))
+    }
+}
+
 enum MeetingQnA {
     /// The same ceiling the minutes prompt refuses to read past. Asking has to be answered from the
     /// whole meeting or refused out loud; trimming the transcript silently would answer from part of
