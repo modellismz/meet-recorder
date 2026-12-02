@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / 'Meet Recorder.app'
 BIN = APP / 'Contents' / 'MacOS' / 'MeetRecorder'
-SOURCES = ['Main.swift', 'App.swift', 'Notes.swift', 'Ask.swift', 'API.swift', 'MeetingDetection.swift',
+SOURCES = ['Main.swift', 'App.swift', 'Notes.swift', 'Ask.swift', 'Board.swift', 'API.swift', 'MeetingDetection.swift',
            'Settings.swift', 'Theme.swift', 'DocumentFormatter.swift', 'Startup.swift']
 MIN_TESTS = 20
 rows = []
@@ -186,10 +186,17 @@ def p12_ask_ui():
 
 def p13_board():
     r = run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_action_board.py'])
-    n = parse_count(r.stdout + r.stderr)
+    out = r.stdout + r.stderr
+    n = parse_count(out)
     if r.returncode == 5 or n == 0:
         return emit('P13', 'PENDING', '#7 no action board cases yet')
-    emit('P13', 'PASS' if r.returncode == 0 else 'FAIL', f'{n} board cases, exit {r.returncode}')
+    # These cases drive the built binary, and a skipped case proves nothing. If all of them skipped
+    # there is no app to test, which is not a pass.
+    skipped = re.search(r'skipped=(\d+)', out)
+    if r.returncode == 0 and skipped and int(skipped.group(1)) >= n:
+        return emit('P13', 'FAIL', f'all {n} board cases skipped, nothing was verified')
+    emit('P13', 'PASS' if r.returncode == 0 else 'FAIL',
+         f'{n} board cases, exit {r.returncode}' + (f', {skipped.group(1)} skipped' if skipped else ''))
 
 
 def p14_unconfigured():

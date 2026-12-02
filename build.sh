@@ -11,7 +11,7 @@ BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$BUILD_DIR"' EXIT
 APP="$BUILD_DIR/Meet Recorder.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cat Main.swift App.swift Notes.swift Ask.swift API.swift MeetingDetection.swift Settings.swift Theme.swift DocumentFormatter.swift Startup.swift > "$BUILD_DIR/main.swift"
+cat Main.swift App.swift Notes.swift Ask.swift Board.swift API.swift MeetingDetection.swift Settings.swift Theme.swift DocumentFormatter.swift Startup.swift > "$BUILD_DIR/main.swift"
 xcrun swiftc -swift-version 5 -O -target arm64-apple-macosx15.0 "$BUILD_DIR/main.swift" -o "$BUILD_DIR/MeetRecorder" -framework Cocoa -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia -framework Security -framework UserNotifications -framework CoreAudio -framework ServiceManagement
 if pgrep -x MeetRecorder >/dev/null; then
     print -u2 'Quit Meet Recorder before replacing the app.'
