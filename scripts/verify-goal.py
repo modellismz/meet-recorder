@@ -195,7 +195,9 @@ def p12_ask_ui():
     if r.returncode != 0:
         return emit('P12', 'FAIL', out[-240:] or f'exit {r.returncode}')
     text = (ROOT / 'Notes.swift').read_text()
-    if not ('overCap' in text and 'AskState' in text and 'askForQuestion' in text):
+    # AskState was asked for first and does not exist: it came from a review's prose, not from the
+    # source. These three names are what the note view actually carries.
+    if not ('overCap' in text and 'askThread' in text and 'askForQuestion' in text):
         return emit('P12', 'FAIL', 'the Q&A logic passes but the ask tab is not wired into the note view')
     emit('P12', 'PASS', out[-160:] + ' · ask tab wired, over-cap refusal present')
 
