@@ -248,6 +248,8 @@ if CommandLine.arguments.contains("--format-self-test") {
     }; RunLoop.main.run()
 } else if CommandLine.arguments.contains("--notes-self-test") {
     do { try notesSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
+} else if CommandLine.arguments.contains("--import-idempotence-self-test") {
+    do { try importIdempotenceSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--self-test") {
     Task {
         do {
