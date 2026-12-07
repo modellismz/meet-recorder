@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         summaryProvider = .gateway
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let quiet = StartupService.shouldStartQuietly(launchedAsLoginItem: StartupService.launchedAsLoginItem)
         migrateProviderDefaults()
         if !summaryProvider.configured { summaryProvider = .openai }  // no endpoints.json → keep OpenAI/Codex usable
         if let url = Bundle.main.url(forResource: "runtime", withExtension: "json"), let data = try? Data(contentsOf: url) {
@@ -123,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if defaults.object(forKey: "meetingReminders") == nil { defaults.set(true, forKey: "meetingReminders") }
         if defaults.bool(forKey: "meetingReminders") { detector.enable() }
         refresh()
-        if StartupService.shouldStartQuietly { enterBackground() } else { showNotes() }
+        if quiet { enterBackground() } else { showNotes() }
     }
     @objc func newMeeting() { showNotes(); notesController?.addNote() }
     @objc func saveCurrentNote() { _ = notesController?.flush() }

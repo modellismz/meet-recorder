@@ -34,6 +34,17 @@ jobs:
           xcrun swiftc -typecheck -sdk "$(xcrun --show-sdk-path --sdk macosx)" -swift-version 5 \
             -target arm64-apple-macosx15.0 "$RUNNER_TEMP/typecheck/main.swift"
 
+      - name: Build the app binary and open its workspace window
+        # Typechecking passed while the app could not open a window. This builds the same source,
+        # constructs the real window from a throwaway store, and fails if AppKit refuses its layout.
+        run: |
+          set -eu
+          xcrun swiftc -sdk "$(xcrun --show-sdk-path --sdk macosx)" -swift-version 5 -Onone \
+            -target arm64-apple-macosx15.0 "$RUNNER_TEMP/typecheck/main.swift" -o "$RUNNER_TEMP/typecheck/MeetRecorder" \
+            -framework Cocoa -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia -framework Security \
+            -framework UserNotifications -framework CoreAudio -framework ServiceManagement
+          "$RUNNER_TEMP/typecheck/MeetRecorder" --ui-self-test
+
       - name: Unit tests
         env:
           MIN_TESTS: "25"

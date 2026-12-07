@@ -13,9 +13,21 @@ enum StartupService {
         @unknown default: return "Unknown"
         }
     }
-    static var shouldStartQuietly: Bool {
+    /// Whether the setting asks for a quiet start at login. It is not, on its own, a reason to hide
+    /// the workspace: this used to hide it on every launch, so opening the app from Finder or Spotlight
+    /// put nothing on screen and the menu-bar icon was the only way in, behind the notch on a small screen.
+    static var startsQuietlyAtLogin: Bool { UserDefaults.standard.bool(forKey: "startInMenuBar") }
+    /// macOS marks the open event of a login launch, including one SMAppService makes; a launch by the
+    /// person carries no mark. SMAppService cannot pass arguments, so this is the only signal there is.
+    static var launchedAsLoginItem: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+    /// Read while the open event is being handled (applicationDidFinishLaunching), or the event is gone.
+    static func shouldStartQuietly(launchedAsLoginItem: Bool) -> Bool {
         if CommandLine.arguments.contains("--show-workspace") { return false }
-        return UserDefaults.standard.bool(forKey: "startInMenuBar") || CommandLine.arguments.contains("--background")
+        if CommandLine.arguments.contains("--background") { return true }
+        return startsQuietlyAtLogin && launchedAsLoginItem
     }
     static func enable() throws {
         if SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }

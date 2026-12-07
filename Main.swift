@@ -208,10 +208,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
 if CommandLine.arguments.contains("--format-self-test") {
     do { try formattingSelfTest(); exit(0) } catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--enable-login") {
-    do { try StartupService.enable(); print("Open at login: " + StartupService.status + "; quiet menu-bar startup: " + String(StartupService.shouldStartQuietly)); exit(StartupService.isEnabled ? 0 : 2) }
+    do { try StartupService.enable(); print("Open at login: " + StartupService.status + "; quiet menu-bar startup at login: " + String(StartupService.startsQuietlyAtLogin)); exit(StartupService.isEnabled ? 0 : 2) }
     catch { fputs("Login registration failed: \(error.localizedDescription)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--login-status") {
-    print("Open at login: " + StartupService.status + "; quiet menu-bar startup: " + String(StartupService.shouldStartQuietly)); exit(0)
+    print("Open at login: " + StartupService.status + "; quiet menu-bar startup at login: " + String(StartupService.startsQuietlyAtLogin)); exit(0)
 } else if CommandLine.arguments.contains("--configure-credentials") {
     do {
         let values = try JSONDecoder().decode([String: String].self, from: FileHandle.standardInput.readDataToEndOfFile())
@@ -246,6 +246,8 @@ if CommandLine.arguments.contains("--format-self-test") {
             exit(0)
         } catch { fputs("API probe failed: \(error.localizedDescription)\n", stderr); exit(1) }
     }; RunLoop.main.run()
+} else if CommandLine.arguments.contains("--ui-self-test") {
+    do { try workspaceSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--notes-self-test") {
     do { try notesSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--import-idempotence-self-test") {
