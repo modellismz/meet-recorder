@@ -14,4 +14,5 @@
 <key>NSScreenCaptureUsageDescription</key><string>Capture meeting sound from this Mac. No screen video is saved.</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSApplicationCrashOnExceptions</key><true/>
 </dict></plist>
