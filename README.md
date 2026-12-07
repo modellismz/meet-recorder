@@ -56,7 +56,7 @@ Enable **Remind me when a meeting window is detected** in Settings and allow Mee
 
 The notification offers **Record meeting** and **Open notes**. Nothing records automatically. Reminders are suppressed while recording/generating, rate-limited and rearmed after the meeting window disappears. No browser-history access, Accessibility grant or browser automation permission is requested for detection.
 
-Closing the workspace keeps Meet Recorder in the menu bar, where it can continue detecting meetings. **Quit Meet Recorder** stops it. Reminders require the app to be running. Open at login is enabled on this Mac. A fresh launch starts quietly with no workspace or Dock icon; use the menu-bar icon → **Open meeting notes** to show the editor. Reopening the running app also shows it. Closing the workspace returns it to the menu bar. Settings provides **Open at login · start quietly in the menu bar** to disable or re-enable this behavior; macOS may require Login Items approval. **Test meeting reminder** checks notification delivery.
+Closing the workspace keeps Meet Recorder in the menu bar, where it can continue detecting meetings. **Quit Meet Recorder** stops it. Reminders require the app to be running. Open at login is enabled on this Mac. When macOS opens it at login it starts quietly, with no workspace or Dock icon; use the menu-bar icon → **Open meeting notes** to show the editor. Opening it yourself from Finder or Spotlight always shows the workspace. Reopening the running app also shows it. Closing the workspace returns it to the menu bar. Settings provides **Open at login · start quietly in the menu bar** to disable or re-enable this behavior; macOS may require Login Items approval. **Test meeting reminder** checks notification delivery.
 
 ## Storage and migration
 
@@ -79,7 +79,7 @@ Apple Silicon, macOS 15+, Command Line Tools, and the existing `.venv`, Whisper 
 
 ## Verification
 
-The CLI includes `--self-test` (compressed recording/mixing), `--notes-self-test` (persistence/imports), `--detection-self-test` (meeting classification), `--api-probe` (read-only provider discovery), `--notification-status`, and `--test-providers <synthetic-audio>` (actual ASR/translation endpoints). Test only deliberately selected sample audio with the provider integration command. `--live-only` skips repeated server checks while diagnosing the WebSocket stream.
+The CLI includes `--self-test` (compressed recording/mixing), `--ui-self-test` (builds the workspace window, every tab and the action board from a throwaway store; `build.sh` refuses to install a binary that fails it), `--notes-self-test` (persistence/imports), `--detection-self-test` (meeting classification), `--api-probe` (read-only provider discovery), `--notification-status`, and `--test-providers <synthetic-audio>` (actual ASR/translation endpoints). Test only deliberately selected sample audio with the provider integration command. `--live-only` skips repeated server checks while diagnosing the WebSocket stream.
 
 `python3 tests/test_audio_formats.py` checks production audio-writing/mixing code using synthetic 8–48 kHz mono/stereo sources, including a Bluetooth-style 16 kHz microphone mixed with 48 kHz system audio. It does not capture live audio or call network providers.
 
