@@ -224,6 +224,12 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
     /// windows, but its claims still have to be checkable against something.
     var askTranscript = ""
     var askNoteID: String?
+    /// The Ask tab draws views, not text, so it has its own canvas in the document scroll view.
+    let askCanvas = FlippedBoardCanvas()
+    let askStack = NSStackView()
+    /// Turns whose evidence the person opened past the first few quotes.
+    var askExpanded = Set<Int>()
+    var askLaidOutWidth: CGFloat = 0
     let boardToggle = NSSegmentedControl(labels: ["Meetings", "Actions"], trackingMode: .selectOne, target: nil, action: nil)
     let boardCanvas = FlippedBoardCanvas()
     let boardStack = NSStackView()
@@ -344,7 +350,9 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         boardFilter.isHidden = true
         let documentTools = NSStackView(views: [documentCaption, bodySpace, boardFilter, app.generate, app.cancel]); documentTools.spacing = 8
         askField.placeholderString = "Ask about this meeting · press Return to send"
-        askField.font = Theme.font("interface", size: 13); askField.setAccessibilityLabel("Question about this meeting")
+        // The body face has Thai glyphs; the interface face does not, so a Thai question mixed two fonts.
+        askField.font = Theme.font("body", size: 14); askField.controlSize = .large
+        askField.setAccessibilityLabel("Question about this meeting")
         askField.target = self; askField.action = #selector(askForQuestion)
         askField.focusRingType = .default
         askField.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -360,6 +368,23 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         // A constraint between two views is legal only once they share an ancestor: add first, then pin.
         askBar.addArrangedSubview(askRow)
         askRow.widthAnchor.constraint(equalTo: askBar.widthAnchor, constant: -32).isActive = true
+        askStack.orientation = .vertical; askStack.alignment = .leading; askStack.spacing = 14
+        askStack.edgeInsets = NSEdgeInsets(top: 20, left: 4, bottom: 24, right: 20)
+        askStack.translatesAutoresizingMaskIntoConstraints = false
+        askCanvas.addSubview(askStack)
+        askCanvas.autoresizingMask = [.width]
+        NSLayoutConstraint.activate([
+            askStack.leadingAnchor.constraint(equalTo: askCanvas.leadingAnchor),
+            askStack.trailingAnchor.constraint(equalTo: askCanvas.trailingAnchor),
+            askStack.topAnchor.constraint(equalTo: askCanvas.topAnchor)
+        ])
+        // Every label in the thread is measured for one width, so a resize redraws the thread.
+        contentScroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: contentScroll.contentView, queue: .main) { [weak self] _ in
+            guard let self, self.activeTab == 3, !self.boardMode,
+                  abs(self.contentScroll.contentSize.width - self.askLaidOutWidth) > 1 else { return }
+            self.rebuildAsk(scrollToEnd: false)
+        }
         boardStack.orientation = .vertical; boardStack.alignment = .leading; boardStack.spacing = 10
         boardStack.edgeInsets = NSEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
         boardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -423,7 +448,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         titleField.isEnabled = note != nil; attendees.isEnabled = note != nil
         meta.stringValue = note.map { Theme.date($0) + Media.lengthSuffix($0.audioDuration) } ?? "Your meeting workspace"
         if let audio = note?.audio { app?.select(URL(fileURLWithPath: audio)) } else { app?.selected = nil; app?.minutes = nil; app?.minutesText = nil; app?.refresh() }
-        if currentID != askNoteID { askTurns = []; askNoteID = currentID; askSegments = []; askAnchors = note.map(store.transcriptAnchorKind) ?? "text" }
+        if currentID != askNoteID { askTurns = []; askExpanded = []; askNoteID = currentID; askSegments = []; askAnchors = note.map(store.transcriptAnchorKind) ?? "text" }
         renderBody(); editor.undoManager?.removeAllActions(); dirty = false
         sourceButton.isEnabled = note?.sourceHTML.map { FileManager.default.fileExists(atPath: $0) } ?? false
         message.stringValue = note == nil ? (search.stringValue.isEmpty ? "Create a meeting to start taking notes" : "No matching meetings") : "Saved locally"
@@ -435,14 +460,21 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         if activeTab == 0 { formatted = DocumentFormatter.plain(note?.body ?? "") }
         else if activeTab == 1 { formatted = DocumentFormatter.transcript(note.flatMap(store.transcriptText) ?? "", translation: note?.translation ?? "") }
         else if activeTab == 2 { formatted = DocumentFormatter.minutes(note?.mom ?? "Generate meeting minutes when your recording is ready.", title: note?.title ?? "") }
-        else { formatted = FormattedDocument(text: AskChat.render(askTurns, invitation: askInvitation)) }
+        else { formatted = DocumentFormatter.plain(AskChat.plainText(askTurns)) }
         renderedPrefix = formatted.prefix
         editor.textStorage?.setAttributedString(formatted.text); editor.typingAttributes = DocumentFormatter.base
         editor.isEditable = note != nil && (activeTab == 0 || (activeTab == 2 && note?.mom != nil))
         editor.setAccessibilityLabel(["Meeting notes", "Meeting transcript", "Meeting minutes", "Answers about this meeting"][activeTab])
         documentCaption.stringValue = ["Your notes", "Transcript", "Draft · review before sharing", "Answers · citations checked"][activeTab]
-        askBar.isHidden = activeTab != 3
-        askButton.isEnabled = note != nil && !askTurns.contains { $0.pending }
+        askBar.isHidden = activeTab != 3 || boardMode
+        let waiting = askTurns.contains { $0.pending }
+        askButton.isEnabled = note != nil && !waiting; askField.isEnabled = note != nil && !waiting
+        if !boardMode {
+            let chat = activeTab == 3
+            if contentScroll.documentView !== (chat ? askCanvas : editor) { contentScroll.documentView = chat ? askCanvas : editor }
+            editor.isHidden = chat
+            if chat { rebuildAsk() }
+        }
         if activeTab == 3 && note != nil { window?.makeFirstResponder(askField) }
         app?.generate.isHidden = activeTab != 2 && note?.mom != nil
     }
@@ -454,6 +486,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         contentScroll.documentView = boardMode ? boardCanvas : editor
         boardFilter.isHidden = !boardMode
         editor.isHidden = boardMode
+        if boardMode { askBar.isHidden = true }
         documentCaption.stringValue = boardMode ? "Actions · read from each meeting's structured minutes" : "Your notes"
         if boardMode { rebuildBoard() } else { renderBody() }
     }
@@ -636,6 +669,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         askTranscript = transcript
         askNoteID = note.id
         askTurns.append(AskTurn(question: question, pending: true))
+        askField.stringValue = ""
         activeTab = 3; loading = true; renderBody(); loading = false
         message.stringValue = "Asking…"
         let asked = note.id
@@ -645,6 +679,8 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
                     if let last = self?.askTurns.indices.last, self?.askTurns[last].pending == true {
                         self?.askTurns.remove(at: last)
                     }
+                    // The question is not lost with the request: it goes back in the field to send again.
+                    if self?.askField.stringValue.isEmpty == true { self?.askField.stringValue = question }
                     self?.renderBody()
                     self?.message.stringValue = reason
                 })
@@ -700,6 +736,46 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         if unsupported > 0 { summary += " · \(unsupported) unsupported" }
         message.stringValue = "Answered · " + summary
         activeTab = 3; loading = true; renderBody(); loading = false
+    }
+
+    /// Draws the thread into the Ask canvas for the width the scroll view has now.
+    func rebuildAsk(scrollToEnd: Bool = true) {
+        let width = max(contentScroll.contentSize.width, 420)
+        askLaidOutWidth = contentScroll.contentSize.width
+        let rowWidth = width - askStack.edgeInsets.left - askStack.edgeInsets.right
+        askStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var rows: [NSView] = []
+        if askTurns.isEmpty {
+            rows.append(AskChat.empty(current == nil ? "Choose a meeting to ask about it." : askInvitation,
+                                      available: current != nil, width: rowWidth, target: self, ask: #selector(askSuggestion(_:))))
+        }
+        for (index, turn) in askTurns.enumerated() {
+            rows.append(AskChat.question(turn.question, width: rowWidth))
+            rows.append(turn.pending ? AskChat.pending(width: rowWidth)
+                        : AskChat.answer(turn, index: index, expanded: askExpanded.contains(index), width: rowWidth,
+                                         target: self, toggle: #selector(toggleEvidence(_:))))
+        }
+        for row in rows {
+            // Added before it is pinned: a constraint between views with no common ancestor throws.
+            askStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
+        }
+        if let first = rows.first, askTurns.isEmpty { askStack.setCustomSpacing(0, after: first) }
+        askStack.layoutSubtreeIfNeeded()
+        let height = max(askStack.fittingSize.height, contentScroll.contentSize.height)
+        askCanvas.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        if scrollToEnd {
+            contentScroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, height - contentScroll.contentSize.height)))
+            contentScroll.reflectScrolledClipView(contentScroll.contentView)
+        }
+    }
+    @objc func askSuggestion(_ sender: NSButton) {
+        askField.stringValue = sender.title
+        askForQuestion()
+    }
+    @objc func toggleEvidence(_ sender: NSButton) {
+        if askExpanded.contains(sender.tag) { askExpanded.remove(sender.tag) } else { askExpanded.insert(sender.tag) }
+        rebuildAsk(scrollToEnd: false)
     }
 
     @objc func openSource() { if let path = current?.sourceHTML { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } }
@@ -812,15 +888,54 @@ func workspaceSelfTest() throws {
     let delegate = AppDelegate()
     let workspace = NotesController(store: store, app: delegate)
     guard let window = workspace.window else { throw RecorderError.message("the workspace has no window") }
+    // MEET_UI_SNAPSHOT_DIR saves each state as a PNG, so a layout can be looked at, not only built.
+    let snapshots = ProcessInfo.processInfo.environment["MEET_UI_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
+    func snapshot(_ name: String) throws {
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard let snapshots else { return }
+        // Off-screen caching drops layer fills and the dark appearance, so the window is put on
+        // screen and read back from the window server, the way a person would see it.
+        if !window.isVisible { app.setActivationPolicy(.accessory); app.finishLaunching(); window.orderFrontRegardless() }
+        window.display(); RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l\(window.windowNumber)", snapshots.appendingPathComponent(name + ".png").path]
+        try capture.run(); capture.waitUntilExit()
+        guard capture.terminationStatus == 0 else { throw RecorderError.message("screencapture failed · Screen Recording permission is needed for snapshots") }
+    }
+    window.setContentSize(NSSize(width: 1280, height: 820))
     for tab in 0..<4 {
         workspace.tabs.selectedSegment = tab; workspace.tabChanged()
         guard workspace.activeTab == tab else { throw RecorderError.message("tab \(tab) did not open") }
-        if tab == 3 {
-            workspace.askTurns = [AskTurn(question: "When is the cut-off?", answer: "Thursday at 3 pm.", cites: [("The cut-off is Thursday at 3 pm.", "0:00–3:00", "traced")])]
-            workspace.renderBody()
-        }
-        window.contentView?.layoutSubtreeIfNeeded()
+        let chat = workspace.contentScroll.documentView === workspace.askCanvas
+        guard chat == (tab == 3) else { throw RecorderError.message("tab \(tab) shows the \(chat ? "chat canvas" : "editor")") }
+        try snapshot("tab-\(tab)")
     }
+    guard workspace.askStack.arrangedSubviews.count == 1 else { throw RecorderError.message("an empty thread should show only its invitation") }
+    // A thread like the one that came out as one right-aligned wall: a Thai question, a long answer,
+    // seven quotes of three kinds, then a question still waiting.
+    var answered = AskTurn(question: "model ต้องทำอะไรบ้างครับ ลิสต์แค่ของ model หน่อย")
+    answered.answer = "Model needs to continue engagement with CPF and other stakeholders and give weekly feedback on the four running AI use cases.\\n· Explore commercialising the Mini Token Factory on the current four-to-six GPU setup\\n· List and research the outside AI enterprise landscape in Thailand"
+    answered.cites = [("the bills and CPF so now we as many be you so they already got our access to our", "window 16:53–17:03 · about 0:10 of speech", "traced"),
+                      ("So they will have like around four use cases running it.", "window 17:05–17:10", "traced"),
+                      ("And we will set up like the weekly,", "window 17:10–17:12", "traced"),
+                      ("touch point weekly reports that feedback,", "found at 17:12–17:16, answer cited 15:00–18:00", "wrong window"),
+                      ("think about that how we do the commercial with our 4GPU", "window 28:11–28:14", "traced"),
+                      ("so now we have to like six gpu in the proof", "", "unsupported"),
+                      ("I will put all the lists and I already do some like the outside or the market research for this topic too.", "window 15:47–15:57", "traced")]
+    answered.tally = "6 of 7 claims traced to their window · 1 unsupported"; answered.cost = "1 request · gateway · qwen3.8-flash-next"
+    workspace.askTurns = [answered, AskTurn(question: "แล้วใครต้องส่งอะไรภายในศุกร์นี้?", pending: true)]
+    workspace.renderBody()
+    guard workspace.askStack.arrangedSubviews.count == 4 else { throw RecorderError.message("two turns should draw four rows, drew \(workspace.askStack.arrangedSubviews.count)") }
+    guard !workspace.askButton.isEnabled, !workspace.askField.isEnabled else { throw RecorderError.message("the field stays open while an answer is pending") }
+    guard AskChat.lines(answered.answer).count == 3 else { throw RecorderError.message("escaped newlines did not split the answer") }
+    try snapshot("ask-thread")
+    let collapsed = workspace.askCanvas.frame.height
+    let more = NSButton(); more.tag = 0; workspace.toggleEvidence(more)
+    guard workspace.askCanvas.frame.height > collapsed else { throw RecorderError.message("showing all quotes did not grow the thread") }
+    try snapshot("ask-thread-expanded")
+    window.setContentSize(NSSize(width: 980, height: 600))
+    workspace.rebuildAsk(scrollToEnd: false)
+    try snapshot("ask-thread-narrow")
     workspace.boardToggle.selectedSegment = 1; workspace.boardModeChanged()
     guard workspace.boardData?.total == 2 else { throw RecorderError.message("the board fixture did not load two actions") }
     window.contentView?.layoutSubtreeIfNeeded()
@@ -828,5 +943,5 @@ func workspaceSelfTest() throws {
     window.contentView?.layoutSubtreeIfNeeded()
     workspace.boardToggle.selectedSegment = 0; workspace.boardModeChanged()
     window.contentView?.layoutSubtreeIfNeeded()
-    print("PASS: workspace window built, four tabs, action board with rows and empty, laid out")
+    print("PASS: workspace window built, four tabs, Ask thread empty, answered, pending and expanded, action board with rows and empty, laid out")
 }

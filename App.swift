@@ -393,7 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             process.waitUntilExit()
             DispatchQueue.main.async {
                 self?.questionProcess = nil; self?.asking = false
-                self?.status.stringValue = self?.phase == .idle ? (self?.status.stringValue ?? "") : self?.status.stringValue ?? ""
+                // The answer is in the thread and its tally in the footer; "Asking…" must not outlive the request.
+                if self?.status.stringValue == "Asking about this meeting…" { self?.status.stringValue = "" }
                 self?.refresh()
                 if let answer { onAnswer(answer) }
                 else { onRefusal(failure ?? "The question could not be answered.") }
