@@ -2,6 +2,21 @@
 
 ## 3.3.0 · in development
 
+- **Ask reads like a chat.** The thread was one attributed string whose pieces were appended without paragraph breaks, so the question, the answer and every quote ran into a single paragraph. That paragraph took the question's right alignment and an accent-ink colour meant for text on an accent fill, which left the question nearly invisible and turned the answer into a wall. The tab now draws views instead:
+  - the question in a bubble on the right;
+  - the answer in a card on the left, with its first line largest and bullets as bullets;
+  - the evidence inside the card, one quote per row under its verdict chip (traced in accent, unsupported in danger, wrong window neutral), first three shown and the rest behind **Show all**;
+  - the request cost on the card's last line.
+
+  Other fixes in the same pass:
+  - A pending question shows a spinner card.
+  - The field clears when a question is sent and gets the question back if it is refused.
+  - "Asking about this meeting…" no longer stays in the status line after the answer arrives.
+  - An empty thread offers four starter questions.
+  - Thai questions use the body face, which has Thai glyphs.
+  - Copy on the Ask tab copies the thread as plain text with its verdicts.
+  - `--ui-self-test` draws an empty thread, a seven-quote answered thread, a pending turn, the expanded evidence and a narrow window. With `MEET_UI_SNAPSHOT_DIR` set, it saves each state as a PNG from the window server.
+
 - **The app opens again.** Since the Ask chat pass, launching put nothing on screen: `NotesController.init` pinned the Ask row's width to the Ask bar before the row was inside the bar, AppKit threw because the two views had no common ancestor, and it swallowed the exception inside `applicationDidFinishLaunching`. The process stayed alive with no window, no menu-bar icon and no crash report. The action board made the same mistake per row and would have thrown the first time it had a row to show. Both now add the view before pinning it.
 - **That cannot pass unnoticed again.** `--ui-self-test` builds the real workspace window from a throwaway store, opens all four tabs (Ask with a turn in it) and the action board with rows and empty, and lays the window out. It ended with exit 134 on the code before the fix and passes after; it also fails on the board mistake alone. `build.sh` runs it on the staged binary and refuses to install one that fails, and CI compiles the binary and runs it. The test puts the defaults domain back afterwards, so it never moves a person's selection or window.
 - **An exception now crashes instead of leaving a ghost.** `NSApplicationCrashOnExceptions` is set, so an AppKit exception ends the app with a crash report naming the line, instead of being swallowed with the app left running and invisible.
