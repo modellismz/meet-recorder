@@ -357,8 +357,9 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
         let askRow = NSStackView(views: [askField, askButton]); askRow.spacing = 8
         askRow.translatesAutoresizingMaskIntoConstraints = false
         askField.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
-        askRow.widthAnchor.constraint(equalTo: askBar.widthAnchor, constant: -32).isActive = true
+        // A constraint between two views is legal only once they share an ancestor: add first, then pin.
         askBar.addArrangedSubview(askRow)
+        askRow.widthAnchor.constraint(equalTo: askBar.widthAnchor, constant: -32).isActive = true
         boardStack.orientation = .vertical; boardStack.alignment = .leading; boardStack.spacing = 10
         boardStack.edgeInsets = NSEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
         boardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -498,8 +499,8 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
                     target.font = Theme.font("interface", size: 10); target.textColor = Theme.muted
                     pieces.addArrangedSubview(target)
                 }
-                pieces.widthAnchor.constraint(equalTo: boardStack.widthAnchor, constant: -32).isActive = true
                 boardStack.addArrangedSubview(pieces)
+                pieces.widthAnchor.constraint(equalTo: boardStack.widthAnchor, constant: -32).isActive = true
             }
         }
         if !board.skipped.isEmpty {
