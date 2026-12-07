@@ -13,6 +13,11 @@ APP="$BUILD_DIR/Meet Recorder.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cat Main.swift App.swift Notes.swift Ask.swift Board.swift API.swift MeetingDetection.swift Settings.swift Theme.swift DocumentFormatter.swift Startup.swift > "$BUILD_DIR/main.swift"
 xcrun swiftc -swift-version 5 -O -target arm64-apple-macosx15.0 "$BUILD_DIR/main.swift" -o "$BUILD_DIR/MeetRecorder" -framework Cocoa -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia -framework Security -framework UserNotifications -framework CoreAudio -framework ServiceManagement
+# A binary that cannot build its own window is never installed: AppKit swallows that failure at launch.
+if ! "$BUILD_DIR/MeetRecorder" --ui-self-test; then
+    print -u2 'The workspace window failed to build. The installed app was left as it was.'
+    exit 1
+fi
 if pgrep -x MeetRecorder >/dev/null; then
     print -u2 'Quit Meet Recorder before replacing the app.'
     exit 1

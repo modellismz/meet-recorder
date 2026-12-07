@@ -781,3 +781,52 @@ final class LiveCollector {
     }
     func flush() { timer?.invalidate(); timer = nil; workspace?.updateLive(Array(entries.values), for: noteID) }
 }
+
+/// Builds the real workspace window from a throwaway store, walks every tab and both sidebar modes,
+/// and lays the window out. Every unit test passed while the app could not open a window: AppKit
+/// threw from NotesController.init, swallowed it, and left a process with no window and no menu-bar
+/// item. Here the same exception is outside AppKit's catch, so it ends the process with a failure.
+func workspaceSelfTest() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("meet-ui-test-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    // The workspace writes the selected note and the window frame to the defaults domain. Put the
+    // domain back afterwards so the test never moves a person's own selection or window.
+    let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+    let saved = UserDefaults.standard.persistentDomain(forName: domain)
+    defer {
+        if let saved { UserDefaults.standard.setPersistentDomain(saved, forName: domain) } else { UserDefaults.standard.removePersistentDomain(forName: domain) }
+    }
+    let store = try NotesStore(root: root.appendingPathComponent("Notes"))
+    let id = try store.newNote()
+    var note = store.notes.first(where: { $0.id == id })!
+    note.title = "Pilot"; note.body = "Notes typed during the meeting"; note.mom = "Minutes"
+    let minutes = root.appendingPathComponent("Minutes"); try FileManager.default.createDirectory(at: minutes, withIntermediateDirectories: true)
+    try "minutes".write(to: minutes.appendingPathComponent("MoM.txt"), atomically: true, encoding: .utf8)
+    // A board with rows draws a stack per action; an empty board draws none, so rows are needed to reach that code.
+    try #"{"actions":[{"owner":"Nid","deliverable":"Send the pilot plan","target":"Friday","status":"agreed","evidence":"x"},{"owner":null,"deliverable":"Book the room","target":null,"status":"confirm","evidence":"y"}]}"#
+        .write(to: minutes.appendingPathComponent("MoM.json"), atomically: true, encoding: .utf8)
+    note.sourceText = minutes.appendingPathComponent("MoM.txt").path
+    try store.save(note)
+
+    let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
+    let delegate = AppDelegate()
+    let workspace = NotesController(store: store, app: delegate)
+    guard let window = workspace.window else { throw RecorderError.message("the workspace has no window") }
+    for tab in 0..<4 {
+        workspace.tabs.selectedSegment = tab; workspace.tabChanged()
+        guard workspace.activeTab == tab else { throw RecorderError.message("tab \(tab) did not open") }
+        if tab == 3 {
+            workspace.askTurns = [AskTurn(question: "When is the cut-off?", answer: "Thursday at 3 pm.", cites: [("The cut-off is Thursday at 3 pm.", "0:00–3:00", "traced")])]
+            workspace.renderBody()
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+    workspace.boardToggle.selectedSegment = 1; workspace.boardModeChanged()
+    guard workspace.boardData?.total == 2 else { throw RecorderError.message("the board fixture did not load two actions") }
+    window.contentView?.layoutSubtreeIfNeeded()
+    workspace.boardFilter.stringValue = "no such action"; workspace.rebuildBoard()
+    window.contentView?.layoutSubtreeIfNeeded()
+    workspace.boardToggle.selectedSegment = 0; workspace.boardModeChanged()
+    window.contentView?.layoutSubtreeIfNeeded()
+    print("PASS: workspace window built, four tabs, action board with rows and empty, laid out")
+}
