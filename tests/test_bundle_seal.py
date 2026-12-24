@@ -61,10 +61,12 @@ class BundleSeal(unittest.TestCase):
 class SourceGuard(unittest.TestCase):
     def test_the_app_sets_the_guard_for_every_pipeline_child(self):
         swift = (ROOT / 'App.swift').read_text()
-        start = swift.index('var environment = ProcessInfo.processInfo.environment')
-        block = swift[start:start + 700]
-        self.assertIn('PYTHONDONTWRITEBYTECODE', block,
-                      'the pipeline child environment no longer keeps Python out of the sealed bundle')
+        children = swift.split('= Process()')[1:]
+        self.assertTrue(children, 'App.swift starts no child, so this test no longer guards anything')
+        for child in children:
+            setup = child[:child.index('.run()')]
+            self.assertIn('"PYTHONDONTWRITEBYTECODE": "1"', setup,
+                          'a pipeline child no longer keeps Python out of the sealed bundle')
 
     def test_the_build_strips_byte_code_before_signing(self):
         build = (ROOT / 'build.sh').read_text()

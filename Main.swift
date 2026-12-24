@@ -216,23 +216,18 @@ if CommandLine.arguments.contains("--format-self-test") {
     do {
         let values = try JSONDecoder().decode([String: String].self, from: FileHandle.standardInput.readDataToEndOfFile())
         for (account, value) in values where ["OpenAI", "Gateway"].contains(account) { try Secrets.save(value, account: account) }
-        print("Credentials saved in Keychain."); exit(0)
-    } catch { fputs("Keychain setup failed: \(error.localizedDescription)\n", stderr); exit(1) }
+        print("Credentials saved in \(Secrets.file.path)."); exit(0)
+    } catch { fputs("Saving credentials failed: \(error.localizedDescription)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--test-providers"), let last = CommandLine.arguments.last {
     Task {
         do { try await providerIntegrationTest(URL(fileURLWithPath: last)); exit(0) }
         catch { fputs("FAIL: \(error.localizedDescription)\n", stderr); exit(1) }
     }; RunLoop.main.run()
-} else if CommandLine.arguments.contains("--notification-status") {
-    Task {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        print("Notification authorization: \(settings.authorizationStatus.rawValue), alerts: \(settings.alertSetting.rawValue)"); exit(0)
-    }; RunLoop.main.run()
 } else if CommandLine.arguments.contains("--detection-self-test") {
     let match = MeetingDetector.candidate(bundle: "company.thebrowser.dia", title: "Meet - abc-defg-hij", microphoneActive: false)
     let miss = MeetingDetector.candidate(bundle: "company.thebrowser.dia", title: "Meet Recorder documentation", microphoneActive: true)
     let teams = MeetingDetector.candidate(bundle: "com.microsoft.teams2", title: "Project sync", microphoneActive: true)
-    guard match?.name == "Google Meet", miss == nil, teams?.name == "Microsoft Teams" else { fputs("FAIL: meeting classification\n", stderr); exit(1) }
+    guard match?.name == "Google Meet", match?.subject == "abc-defg-hij", miss == nil, teams?.name == "Microsoft Teams" else { fputs("FAIL: meeting classification\n", stderr); exit(1) }
     print("PASS: muted Meet window, active Teams call, ordinary browser page ignored"); exit(0)
 } else if CommandLine.arguments.contains("--api-probe") {
     Task {
@@ -248,6 +243,8 @@ if CommandLine.arguments.contains("--format-self-test") {
     }; RunLoop.main.run()
 } else if CommandLine.arguments.contains("--ui-self-test") {
     do { try workspaceSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
+} else if CommandLine.arguments.contains("--workstream-self-test") {
+    do { try workstreamSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--notes-self-test") {
     do { try notesSelfTest(); exit(0) } catch { fputs("FAIL: \(error)\n", stderr); exit(1) }
 } else if CommandLine.arguments.contains("--import-idempotence-self-test") {

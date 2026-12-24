@@ -20,21 +20,12 @@ struct AskTurn {
     var cost = ""
 }
 
-/// Draws the conversation as a conversation: the question in a bubble on the right, the answer in a
-/// card on the left, and the evidence inside that card, each quote with its verdict as a chip.
-///
-/// This used to be one attributed string in the document editor. Its pieces were appended without
-/// paragraph breaks, so the question, the answer and every quote ran into one paragraph that took
-/// the question's right alignment, in the accent-ink colour meant for text on an accent fill: the
-/// question was close to invisible and the answer read as one wall. Views give each part its own
-/// box, so no part can inherit another's style.
+/// Draws the conversation: the question in a bubble on the right, the answer as plain text on the
+/// page, and its evidence folded behind the one line that says how much of it held up.
 enum AskChat {
     /// Offered on an empty thread. One click asks; these are the questions minutes are read for.
     static let suggestions = ["What was decided?", "Who has to do what, and by when?",
                               "What is still open?", "สรุปประเด็นสำคัญของการประชุมนี้"]
-    /// Quotes shown before "Show all": the verdicts are the point, and seven raw ASR fragments in a
-    /// row bury the answer they are meant to support.
-    static let evidencePreview = 3
 
     /// The answer's lines. A model sometimes sends an escaped backslash-n instead of a newline, so both count.
     static func lines(_ answer: String) -> [String] {
@@ -44,186 +35,53 @@ enum AskChat {
             .filter { !$0.isEmpty }
     }
 
-    static func statusTitle(_ status: String) -> String {
-        switch status {
-        case "traced": return "Traced"
-        case "unsupported": return "Unsupported"
-        case "wrong window": return "Wrong window"
-        default: return "No timestamps"
-        }
+    static func verdict(_ cite: (quote: String, label: String, status: String)) -> String {
+        let words = ["traced": "Traced", "unsupported": "Not in the transcript", "wrong window": "Said at another time"][cite.status] ?? "In the transcript, which has no timestamps"
+        return words + (cite.label.isEmpty ? "" : ", " + cite.label)
     }
 
     /// What Copy puts on the pasteboard for the Ask tab: the thread as plain text, verdicts included.
     static func plainText(_ turns: [AskTurn]) -> String {
-        turns.map { turn -> String in
-            var parts = ["Q: " + turn.question]
-            if turn.pending { parts.append("A: (reading the transcript…)"); return parts.joined(separator: "\n") }
-            parts.append("A: " + lines(turn.answer).joined(separator: "\n"))
-            for cite in turn.cites {
-                parts.append("  [\(statusTitle(cite.status))] “\(cite.quote)”" + (cite.label.isEmpty ? "" : " — " + cite.label))
-            }
-            if !turn.tally.isEmpty { parts.append(turn.tally + (turn.cost.isEmpty ? "" : " · " + turn.cost)) }
-            return parts.joined(separator: "\n")
+        turns.map { turn in
+            let answer = turn.pending ? ["A: (reading the transcript…)"]
+                : ["A: " + lines(turn.answer).joined(separator: "\n")] + turn.cites.map { "  “\($0.quote)” (\(verdict($0)))" } + [turn.tally, turn.cost].filter { !$0.isEmpty }
+            return (["Q: " + turn.question] + answer).joined(separator: "\n")
         }.joined(separator: "\n\n")
     }
 
-    /// The verdict on a claim is the one thing worth colouring: accent means the words are where the
-    /// answer said they were, danger means the meeting never said them. A third colour for "cited one
-    /// slice off" would read as a verdict of its own when the words really were said, just elsewhere.
-    static func tint(_ status: String) -> NSColor {
-        switch status {
-        case "traced": return Theme.color("accent").withAlphaComponent(0.18)
-        case "unsupported": return Theme.color("danger").withAlphaComponent(0.20)
-        default: return Theme.color("rule")
+    static func text(_ text: String, size: CGFloat = 14, color: NSColor = Theme.ink, width: CGFloat) -> NSTextField {
+        let label = Theme.label(text, size: size, color: color, lines: 0); label.preferredMaxLayoutWidth = width
+        label.widthAnchor.constraint(lessThanOrEqualToConstant: width).isActive = true
+        return label
+    }
+
+    static func question(_ words: String, width: CGFloat) -> NSView {
+        Theme.stack([NSView(), SurfaceView("selection", radius: 12, holding: text(words, width: min(width * 0.7, 520)), insets: NSEdgeInsets(top: 7, left: 14, bottom: 7, right: 14))])
+    }
+
+    static func pending() -> NSView {
+        let spinner = NSProgressIndicator(); spinner.style = .spinning; spinner.controlSize = .small; spinner.startAnimation(nil)
+        return Theme.stack([spinner, Theme.label("Reading the transcript…", color: Theme.muted), NSView()])
+    }
+
+    static func answer(_ turn: AskTurn, index: Int, expanded: Bool, width: CGFloat, target: AnyObject, toggle: Selector) -> NSView {
+        let width = min(width, 680)
+        let stack = Theme.stack(lines(turn.answer).map { line in
+            guard let bullet = ["· ", "- ", "• ", "* "].first(where: line.hasPrefix) else { return text(line, width: width) }
+            let item = Theme.stack([Theme.label("•", size: 14, color: Theme.muted), text(String(line.dropFirst(bullet.count)), width: width - 16)]); item.alignment = .firstBaseline
+            return item
+        }, vertical: true, spacing: 6)
+        guard !turn.tally.isEmpty else { return stack }
+        let evidence = Theme.icon(expanded ? "chevron.down" : "chevron.right", expanded ? "Hide the quotes" : "Show the quotes", target, toggle)
+        evidence.title = turn.tally; evidence.imagePosition = .imageLeading; evidence.isBordered = false; evidence.tag = index; evidence.isEnabled = !turn.cites.isEmpty
+        stack.addArrangedSubview(evidence)
+        guard expanded else { return stack }
+        for cite in turn.cites {
+            stack.addArrangedSubview(Theme.stack([text("“" + cite.quote + "”", size: 13, width: width),
+                                                  text(verdict(cite), size: 12, color: cite.status == "unsupported" ? Theme.color("danger") : Theme.muted, width: width)], vertical: true, spacing: 1))
         }
-    }
-    static func chipInk(_ status: String) -> NSColor {
-        switch status {
-        case "traced": return Theme.color("accent")
-        case "unsupported": return Theme.color("danger")
-        default: return Theme.muted
-        }
-    }
-
-    // Every label gets an explicit, measured width: a wrapping label left to auto layout inside a
-    // stack view guesses its height from a width it has not been given yet.
-
-    static func label(_ text: String, _ font: NSFont, _ color: NSColor, maxWidth: CGFloat, wraps: Bool = true) -> NSTextField {
-        let field = wraps ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
-        field.font = font; field.textColor = color; field.isSelectable = wraps
-        field.translatesAutoresizingMaskIntoConstraints = false
-        let natural = ceil((text as NSString).size(withAttributes: [.font: font]).width) + 6
-        let width = max(1, min(natural, maxWidth))
-        field.preferredMaxLayoutWidth = width
-        field.widthAnchor.constraint(equalToConstant: width).isActive = true
-        field.setContentCompressionResistancePriority(.required, for: .vertical)
-        return field
-    }
-
-    static func box(_ content: NSView, fill: NSColor, stroke: NSColor? = nil, radius: CGFloat = 12,
-                    padding: NSEdgeInsets) -> NSView {
-        let container = NSView(); container.wantsLayer = true
-        container.layer?.backgroundColor = fill.cgColor; container.layer?.cornerRadius = radius
-        if let stroke { container.layer?.borderColor = stroke.cgColor; container.layer?.borderWidth = 1 }
-        container.translatesAutoresizingMaskIntoConstraints = false
-        content.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: padding.left),
-            content.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -padding.right),
-            content.topAnchor.constraint(equalTo: container.topAnchor, constant: padding.top),
-            content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -padding.bottom)
-        ])
-        return container
-    }
-
-    static func spacer() -> NSView {
-        let view = NSView(); view.translatesAutoresizingMaskIntoConstraints = false
-        view.setContentHuggingPriority(.init(1), for: .horizontal)
-        view.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        return view
-    }
-
-    static func row(_ views: [NSView]) -> NSStackView {
-        let stack = NSStackView(views: views); stack.orientation = .horizontal; stack.alignment = .top; stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        if !turn.cost.isEmpty { stack.addArrangedSubview(text(turn.cost, size: 12, color: Theme.muted, width: width)) }
         return stack
-    }
-
-    static func chip(_ status: String) -> NSView {
-        let text = label(statusTitle(status).uppercased(), Theme.font("interface", size: 9.5), chipInk(status), maxWidth: 200, wraps: false)
-        return box(text, fill: tint(status), radius: 4, padding: NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 6))
-    }
-
-    /// The person's question: a right-hand bubble sized to the question, never wider than most of the row.
-    static func question(_ text: String, width: CGFloat) -> NSView {
-        let words = label(text, Theme.font("body", size: 14), Theme.ink, maxWidth: min(width * 0.7, 560) - 28)
-        let bubble = box(words, fill: Theme.color("accent").withAlphaComponent(0.16),
-                         padding: NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14))
-        return row([spacer(), bubble])
-    }
-
-    static func pending(width: CGFloat) -> NSView {
-        let spinner = NSProgressIndicator(); spinner.style = .spinning; spinner.controlSize = .small
-        spinner.translatesAutoresizingMaskIntoConstraints = false; spinner.startAnimation(nil)
-        let text = label("Reading this meeting's transcript…", Theme.font("interface", size: 13), Theme.muted, maxWidth: width, wraps: false)
-        let line = NSStackView(views: [spinner, text]); line.spacing = 8
-        let card = box(line, fill: Theme.color("panel"), stroke: Theme.color("rule"),
-                       padding: NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
-        return row([card, spacer()])
-    }
-
-    /// The answer card: the reply first and largest, then the evidence with a verdict on each quote,
-    /// then what it cost. Only the first few quotes show until the person asks for all of them.
-    static func answer(_ turn: AskTurn, index: Int, expanded: Bool, width: CGFloat,
-                       target: AnyObject, toggle: Selector) -> NSView {
-        let inner = min(width * 0.88, 760) - 36
-        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 6
-        for (position, line) in lines(turn.answer).enumerated() {
-            if let bullet = ["· ", "- ", "• ", "* "].first(where: line.hasPrefix) {
-                let mark = label("•", Theme.font("body", size: 14), Theme.muted, maxWidth: 12, wraps: false)
-                let words = label(String(line.dropFirst(bullet.count)), Theme.font("body", size: 14), Theme.ink, maxWidth: inner - 18)
-                let item = NSStackView(views: [mark, words]); item.alignment = .top; item.spacing = 6
-                stack.addArrangedSubview(item)
-            } else {
-                stack.addArrangedSubview(label(line, Theme.font("body", size: position == 0 ? 15 : 14), Theme.ink, maxWidth: inner))
-            }
-        }
-        if !turn.cites.isEmpty {
-            if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(12, after: last) }
-            let rule = NSBox(); rule.boxType = .separator; rule.translatesAutoresizingMaskIntoConstraints = false
-            stack.addArrangedSubview(rule)
-            rule.widthAnchor.constraint(equalToConstant: inner).isActive = true
-            stack.setCustomSpacing(10, after: rule)
-            let heading = "EVIDENCE" + (turn.tally.isEmpty ? "" : "  ·  " + turn.tally)
-            let title = label(heading, Theme.font("interface", size: 10.5), Theme.muted, maxWidth: inner)
-            stack.addArrangedSubview(title)
-            stack.setCustomSpacing(10, after: title)
-            let shown = expanded ? turn.cites : Array(turn.cites.prefix(evidencePreview))
-            for cite in shown {
-                var top: [NSView] = [chip(cite.status)]
-                if !cite.label.isEmpty { top.append(label(cite.label, Theme.font("interface", size: 10.5), Theme.muted, maxWidth: inner - 120)) }
-                let header = NSStackView(views: top); header.spacing = 8; header.alignment = .centerY
-                let quote = label("“" + cite.quote + "”", Theme.font("body", size: 12.5), Theme.muted, maxWidth: inner)
-                let item = NSStackView(views: [header, quote]); item.orientation = .vertical; item.alignment = .leading; item.spacing = 4
-                stack.addArrangedSubview(item)
-                stack.setCustomSpacing(12, after: item)
-            }
-            if turn.cites.count > evidencePreview {
-                let more = NSButton(title: expanded ? "Show fewer" : "Show all \(turn.cites.count) quotes", target: target, action: toggle)
-                more.isBordered = false
-                more.attributedTitle = NSAttributedString(string: more.title + (expanded ? "" : "  ›"), attributes: [
-                    .font: Theme.font("interface", size: 11.5), .foregroundColor: Theme.color("accent")])
-                more.tag = index
-                stack.addArrangedSubview(more)
-            }
-        }
-        if !turn.cost.isEmpty {
-            stack.addArrangedSubview(label(turn.cost, Theme.font("interface", size: 10.5), Theme.muted.withAlphaComponent(0.75), maxWidth: inner, wraps: false))
-        }
-        let card = box(stack, fill: Theme.color("panel"), stroke: Theme.color("rule"),
-                       padding: NSEdgeInsets(top: 14, left: 18, bottom: 14, right: 18))
-        return row([card, spacer()])
-    }
-
-    /// An empty thread says what the tab does and offers questions that work on any meeting.
-    static func empty(_ invitation: String, available: Bool, width: CGFloat, target: AnyObject, ask: Selector) -> NSView {
-        let column = min(width - 40, 520)
-        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let title = label("Ask this meeting", Theme.font("display", size: 18), Theme.ink, maxWidth: column, wraps: false)
-        let text = label(invitation, Theme.font("interface", size: 13), Theme.muted, maxWidth: column)
-        stack.addArrangedSubview(title); stack.addArrangedSubview(text)
-        if available {
-            stack.setCustomSpacing(18, after: text)
-            for suggestion in suggestions {
-                let button = NSButton(title: suggestion, target: target, action: ask)
-                Theme.button(button); button.font = Theme.font("body", size: 13)
-                stack.addArrangedSubview(button)
-            }
-        }
-        let centred = row([spacer(), stack, spacer()]); centred.distribution = .equalCentering
-        return centred
     }
 }
 
@@ -320,11 +178,11 @@ enum MeetingQnA {
         // Only the segment json can support a window. A zero-length window is the pipeline saying it
         // has no anchors at all, not a meeting that began and ended at midnight.
         guard anchors == "json", let window = quote.window, window.count == 2, window[1] > window[0] else {
-            return anchors == "json" ? "segment \(quote.segment) · the cited segment is not in this transcript"
+            return anchors == "json" ? "segment \(quote.segment), the cited segment is not in this transcript"
                                      : "no timestamps available for this transcript"
         }
         let width = Media.length(window[1] - window[0])
-        return "window \(clock(window[0]))–\(clock(window[1]))" + (width.isEmpty ? "" : " · about \(width) of speech")
+        return "window \(clock(window[0]))–\(clock(window[1]))" + (width.isEmpty ? "" : ", about \(width) of speech")
     }
 
     /// A quote with no words in it proves nothing. `"some text".contains("")` is true, so an empty

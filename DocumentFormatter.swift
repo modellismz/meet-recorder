@@ -7,7 +7,7 @@ struct FormattedDocument {
 
 enum DocumentFormatter {
     static var paragraph: NSMutableParagraphStyle {
-        let value = NSMutableParagraphStyle(); value.minimumLineHeight = Theme.number("line-body"); value.lineSpacing = 4; value.paragraphSpacing = 12
+        let value = NSMutableParagraphStyle(); value.minimumLineHeight = Theme.number("line-body"); value.paragraphSpacing = 6
         return value
     }
     static var base: [NSAttributedString.Key: Any] { [.font: Theme.font("body", size: Theme.number("text-body")), .foregroundColor: Theme.ink, .paragraphStyle: paragraph] }
@@ -24,15 +24,15 @@ enum DocumentFormatter {
         }
         func elapsed(_ time: String) -> Int { time.split(separator: ":").reduce(0) { $0*60+(Int($1) ?? 0) } }
         func section(_ text: String, heading: String?) {
-            if let heading { result.append(NSAttributedString(string: heading + "\n\n", attributes: [.font: Theme.font("display", size: 16), .foregroundColor: Theme.accent, .paragraphStyle: paragraph])) }
+            if let heading { result.append(NSAttributedString(string: heading + "\n", attributes: [.font: Theme.font("display", size: 16), .foregroundColor: Theme.ink, .paragraphStyle: paragraph])) }
             var pendingTime: String?; var speaker: String?; var group: Passage?
             func emit(_ passage: Passage) {
                 let style = paragraph; style.tabStops = [NSTextTab(textAlignment: .left, location: 72)]; style.defaultTabInterval = 72; style.headIndent = 72
                 let body = passage.body
                 let notice = body.hasPrefix("ข้อความถอดเสียงอัตโนมัติ")
-                let block = NSMutableAttributedString(string: passage.time + "\t" + (passage.speaker.map { $0 + " · " } ?? "") + body + "\n", attributes: [.font: Theme.font(notice ? "interface" : "body", size: notice ? 11 : Theme.number("text-body")), .foregroundColor: notice ? Theme.muted : Theme.ink, .paragraphStyle: style])
+                let block = NSMutableAttributedString(string: passage.time + "\t" + (passage.speaker.map { $0 + "  " } ?? "") + body + "\n", attributes: [.font: Theme.font(notice ? "interface" : "body", size: notice ? 11 : Theme.number("text-body")), .foregroundColor: notice ? Theme.muted : Theme.ink, .paragraphStyle: style])
                 if !passage.time.isEmpty { block.addAttributes([.font: Theme.font("mono", size: 10), .foregroundColor: Theme.muted, .toolTip: passage.tooltip], range: NSRange(location: 0, length: (passage.time as NSString).length)) }
-                if let role = passage.speaker { block.addAttributes([.font: Theme.font("display", size: 12), .foregroundColor: Theme.accent], range: NSRange(location: (passage.time as NSString).length+1, length: (role as NSString).length)) }
+                if let role = passage.speaker { block.addAttributes([.font: Theme.font("display", size: 13)], range: NSRange(location: (passage.time as NSString).length+1, length: (role as NSString).length)) }
                 result.append(block)
             }
             func flush() { if let passage = group { emit(passage) }; group = nil }
@@ -58,7 +58,6 @@ enum DocumentFormatter {
         }
         section(source, heading: nil)
         if !translation.isEmpty { section(translation, heading: "Translation") }
-        if result.length == 0 { return plain("Your transcript will appear here.\n\nUse live translation while recording, or generate MoM after the meeting.") }
         return FormattedDocument(text: result)
     }
     static func minutes(_ source: String, title: String) -> FormattedDocument {
@@ -70,22 +69,26 @@ enum DocumentFormatter {
         let body = lines.joined(separator: "\n")
         let result = NSMutableAttributedString(string: body, attributes: base)
         let headings = Set(["Summary","Decisions","Action items","Recommendations","To confirm","สรุป","ข้อสรุป","งานติดตาม","ข้อเสนอเพิ่มเติม","ต้องยืนยัน"])
+        let bullet = ("• " as NSString).size(withAttributes: base).width
         var location = 0
         for line in lines {
             let range = NSRange(location: location, length: (line as NSString).length)
             if headings.contains(line) {
-                let style = paragraph; style.paragraphSpacingBefore = location == 0 ? 0 : 20; style.paragraphSpacing = 8
-                result.addAttributes([.font: Theme.font("display", size: 17), .foregroundColor: Theme.ink, .paragraphStyle: style], range: range)
+                let style = paragraph; style.paragraphSpacingBefore = 4
+                result.addAttributes([.font: Theme.font("display", size: 16), .paragraphStyle: style], range: range)
+            } else if line.isEmpty {
+                let style = paragraph; style.minimumLineHeight = 0; style.maximumLineHeight = 8
+                result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: location, length: min(1, result.length - location)))
             } else if line.hasPrefix("• ") {
-                let style = paragraph; style.firstLineHeadIndent = 0; style.headIndent = 16; style.paragraphSpacing = 12
+                let style = paragraph; style.headIndent = bullet
                 result.addAttribute(.paragraphStyle, value: style, range: range)
                 if let dash = line.range(of: " — ") {
                     let owner = NSRange(line.startIndex..<dash.lowerBound, in: line)
-                    result.addAttributes([.font: Theme.font("display", size: 14), .foregroundColor: Theme.accent], range: NSRange(location: location+owner.location, length: owner.length))
+                    result.addAttributes([.font: Theme.font("display", size: Theme.number("text-body"))], range: NSRange(location: location+owner.location, length: owner.length))
                 }
                 if let target = line.range(of: "| Target:") {
                     let suffix = NSRange(target.lowerBound..<line.endIndex, in: line)
-                    result.addAttributes([.font: Theme.font("interface", size: 12), .foregroundColor: Theme.muted], range: NSRange(location: location+suffix.location, length: suffix.length))
+                    result.addAttributes([.font: Theme.font("body", size: 13), .foregroundColor: Theme.muted], range: NSRange(location: location+suffix.location, length: suffix.length))
                 }
             }
             location += (line as NSString).length + 1

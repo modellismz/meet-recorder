@@ -1,15 +1,16 @@
 import Cocoa
 import CoreAudio
 import ScreenCaptureKit
-import UserNotifications
 
 struct MeetingCandidate {
     let name: String
     let title: String
     var id: String { name + "|" + title }
+    /// The tab title without Meet's own prefix, for the banner and the new note.
+    var subject: String { title.replacingOccurrences(of: "^Meet [-–] ", with: "", options: .regularExpression) }
 }
 
-final class MeetingDetector: NSObject, UNUserNotificationCenterDelegate {
+final class MeetingDetector: NSObject {
     var onOpen: ((Bool, String?) -> Void)?
     var onStatus: ((String) -> Void)?
     var isRecording: (() -> Bool)?
@@ -18,6 +19,7 @@ final class MeetingDetector: NSObject, UNUserNotificationCenterDelegate {
     var lastCandidate: String?
     var absentPolls = 0
     var lastPrompt = Date.distantPast
+    var banner: MeetingBanner?
     static func candidate(bundle: String, title: String, microphoneActive: Bool) -> MeetingCandidate? {
         let bundle = bundle.lowercased(); let lower = title.lowercased()
         if bundle.contains("zoom") && (microphoneActive || lower.contains("zoom meeting")) { return MeetingCandidate(name: "Zoom", title: title) }
@@ -31,17 +33,10 @@ final class MeetingDetector: NSObject, UNUserNotificationCenterDelegate {
         return nil
     }
     func enable() {
-        let center = UNUserNotificationCenter.current(); center.delegate = self
-        let record = UNNotificationAction(identifier: "RECORD", title: "Record meeting", options: [.foreground])
-        let open = UNNotificationAction(identifier: "OPEN", title: "Open notes", options: [.foreground])
-        center.setNotificationCategories([UNNotificationCategory(identifier: "MEETING", actions: [record, open], intentIdentifiers: [], options: [])])
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] allowed, _ in
-            DispatchQueue.main.async { self?.onStatus?(allowed ? "Meeting reminders enabled" : "Allow notifications for Meet Recorder in System Settings to see meeting reminders.") }
-        }
-        timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in self?.poll() }
+        timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.poll() }
         poll()
     }
-    func disable() { timer?.invalidate(); timer = nil }
+    func disable() { timer?.invalidate(); timer = nil; dismiss() }
     static func microphoneBundles() -> Set<String> {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
@@ -60,7 +55,8 @@ final class MeetingDetector: NSObject, UNUserNotificationCenterDelegate {
         return bundles
     }
     func poll() {
-        guard !checking, isRecording?() != true else { return }
+        guard isRecording?() != true else { dismiss(); return }
+        guard !checking else { return }
         // Reuse the existing screen-recording grant; never prompt just to scan titles.
         guard CGPreflightScreenCaptureAccess() else { return }
         checking = true
@@ -80,23 +76,51 @@ final class MeetingDetector: NSObject, UNUserNotificationCenterDelegate {
                     lastCandidate = candidate.id
                 } else {
                     absentPolls += 1
-                    if absentPolls >= 3 { lastCandidate = nil }
+                    if absentPolls >= 3 { lastCandidate = nil; dismiss() }
                 }
             } catch { /* No permission prompts or repeated errors while idle. */ }
         }
     }
     func notify(_ candidate: MeetingCandidate) {
-        let content = UNMutableNotificationContent(); content.title = "Record this meeting?"
-        content.body = "\(candidate.name) detected. Open a meeting note or start recording when you are ready."
-        content.categoryIdentifier = "MEETING"; content.sound = .default
-        content.userInfo = ["meetingTitle": candidate.title]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "meeting-detected", content: content, trigger: nil))
-        onStatus?("\(candidate.name) detected · ready to record")
+        dismiss()
+        banner = MeetingBanner(candidate) { [weak self] record in self?.dismiss(); if let record { self?.onOpen?(record, candidate.subject) } }
+        banner?.orderFrontRegardless()
+        onStatus?("\(candidate.name) detected, ready to record")
     }
+    func dismiss() { banner?.close(); banner = nil }
     func testReminder() { notify(MeetingCandidate(name: "Test meeting", title: "New meeting")) }
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) { completionHandler([.banner, .sound, .list]) }
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        DispatchQueue.main.async { self.onOpen?(response.actionIdentifier == "RECORD", response.notification.request.content.userInfo["meetingTitle"] as? String) }
-        completionHandler()
+}
+
+/// Floats over the call, on every space and over a full-screen window, and never takes the keyboard from it.
+/// It leaves when the person answers, when the meeting window is gone, or after a minute and a half.
+final class MeetingBanner: NSPanel {
+    let record = FilledButton(title: "Record", target: nil, action: nil)
+    private let answer: (Bool?) -> Void
+    /// Answers true to record, false to open notes only, nil to be left alone.
+    init(_ meeting: MeetingCandidate, answer: @escaping (Bool?) -> Void) {
+        self.answer = answer
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .statusBar; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; hidesOnDeactivate = false; isReleasedWhenClosed = false
+        isOpaque = false; backgroundColor = .clear; appearance = NSAppearance(named: .darkAqua); setAccessibilityLabel("Record this meeting?")
+        let icon = NSImageView(image: NSApp.applicationIconImage), notes = NSButton(title: "Notes only", target: self, action: #selector(openNotes))
+        Theme.button(notes); record.target = self; record.action = #selector(startRecording)
+        icon.widthAnchor.constraint(equalToConstant: 36).isActive = true; icon.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let subject = Theme.label(meeting.name + (meeting.subject.isEmpty ? "" : ", " + meeting.subject), size: 12, color: Theme.muted), consent = Theme.label("Tell everyone before you record.", size: 11, color: Theme.muted)
+        subject.widthAnchor.constraint(lessThanOrEqualToConstant: 210).isActive = true
+        let words = Theme.stack([Theme.label("Record this meeting?", size: 14, role: "display"), subject, consent], vertical: true, spacing: 1)
+        record.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        let row = Theme.stack([icon, words, notes, record, Theme.icon("xmark", "Dismiss", self, #selector(dismiss))], spacing: 12)
+        row.setCustomSpacing(8, after: notes); row.setCustomSpacing(4, after: record)
+        let surface = SurfaceView("panel", radius: 14, holding: row, insets: NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 8))
+        surface.layer?.borderWidth = 1; surface.layer?.borderColor = Theme.color("rule").cgColor
+        contentView = surface; setContentSize(surface.fittingSize)
+        if let screen = NSScreen.main?.visibleFrame { setFrameOrigin(NSPoint(x: screen.maxX - frame.width - 16, y: screen.maxY - frame.height - 12)) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in if self?.isVisible == true { self?.dismiss() } }
     }
+    override var canBecomeKey: Bool { true }
+    /// The first click on a window without focus only focuses it. Here it has to press the button.
+    override func sendEvent(_ event: NSEvent) { if event.type == .leftMouseDown { makeKey() }; super.sendEvent(event) }
+    @objc private func startRecording() { answer(true) }
+    @objc private func openNotes() { answer(false) }
+    @objc private func dismiss() { answer(nil) }
 }
