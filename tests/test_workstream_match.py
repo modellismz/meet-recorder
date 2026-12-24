@@ -61,6 +61,18 @@ class Prompts(unittest.TestCase):
         mom_pipeline.CONFIG = {}
         self.assertNotIn('dictionary', mom_pipeline.match_prompt(MATCH))
 
+    def test_openai_listens_for_the_right_spellings_and_the_gateway_is_left_alone(self):
+        mom_pipeline.CONFIG = {'dictionary': 'Blue Kite = blue guide, บลูไคต์\nAcme'}
+        names, sent = mom_pipeline.real_names(), {}
+        self.assertEqual(names, ['Blue Kite', 'Acme'])
+        for provider, model in (('openai', 'gpt-transcribe'), ('openai', 'gpt-4o-transcribe'), ('gateway', 'whisper')):
+            api = object.__new__(remote_api.RemoteAPI); api.provider = provider
+            api.request = lambda _path, body, _type: sent.update({model: body.decode()}) or {'text': 'ok'}
+            api.transcribe(b'audio', model, words=names)
+        self.assertEqual(sent['gpt-transcribe'].count('name="keywords[]"'), 2)
+        self.assertIn('name="prompt"\r\n\r\nBlue Kite, Acme\r\n', sent['gpt-4o-transcribe'])
+        self.assertNotIn('Blue Kite', sent['whisper'])
+
     def test_stream_context_reaches_a_question_only_when_there_is_some(self):
         mom_pipeline.CONFIG = {}
         self.assertNotIn('workstream', mom_pipeline.question_prompt('q', '', []))

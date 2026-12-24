@@ -15,7 +15,7 @@ A small native macOS meeting workspace inspired by Notes: meetings on the left, 
    - A card can create or link a GitHub or GitLab issue. This uses the `gh` and `glab` sign-ins on this Mac (`gh auth login`, `glab auth login`); the app stores no token. Add the repositories in the board's **…** menu.
    - **Mine** shows the cards of the name in Settings. **Not tracked** lists the actions of meetings in no work-stream.
 8. **Ask in Claude Code** writes the meeting or the board into `~/Library/Application Support/Meet Recorder/Agent/` and opens the agent there, so you only type the question. What the agent reads goes to that agent's provider. Choose Claude Code in Terminal or Codex in Settings.
-9. When a word is transcribed wrong, select it, right-click and choose **Correct “…”**. That fixes this meeting's notes and minutes and adds the word to the dictionary, which goes with every later minutes, Ask and board request. **Edit dictionary…** in the **…** menu opens the file (`Agent/dictionary.txt`, one `right spelling = heard, heard` per line). The agent reads the same file and adds the corrections you give it. The transcript itself keeps what was heard.
+9. When a word is transcribed wrong, select it, right-click and choose **Correct “…”**. That fixes this meeting's notes and minutes and adds the word to the dictionary, which goes with every later minutes, Ask and board request. **Edit dictionary…** in the **…** menu opens the file (`Agent/dictionary.txt`, one `right spelling = heard, heard` per line). The agent reads the same file and adds the corrections you give it. OpenAI transcription also listens for the right spellings. A finished transcript keeps what was heard.
 10. The copy icon copies the current tab. The **…** meeting-files menu contains **Choose audio…**, **Show recording in Finder** and **Open original MoM**. Regenerate creates another source version while retaining the manual Notes body.
 
 ## Providers and data flow
@@ -37,8 +37,8 @@ The **Gateway** provider is any OpenAI-compatible server you or your organisatio
 {
   "gateway": "https://your-gateway.example.com/v1",
   "models": {
-    "asr": { "gateway": "your-asr-model-id", "openai": "gpt-4o-transcribe" },
-    "llm": { "gateway": "your-text-model-id", "openai": "gpt-4.1-mini" }
+    "asr": { "gateway": "your-asr-model-id", "openai": "gpt-transcribe" },
+    "llm": { "gateway": "your-text-model-id", "openai": "gpt-6.1-terra" }
   }
 }
 ```

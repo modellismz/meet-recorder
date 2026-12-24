@@ -150,7 +150,7 @@ def transcribe_chunk(args, chain, credentials, index, total, shutil, budget, hea
                 encode_chunk(shutil.which('ffmpeg') or 'ffmpeg', args.audio, index, chunk, codec)
                 ACTIVE = None
                 try:
-                    text = api.transcribe(chunk.read_bytes(), model, name, mime)
+                    text = api.transcribe(chunk.read_bytes(), model, name, mime, real_names())
                     USED_ASR[provider] = USED_ASR.get(provider, 0) + 1
                     return text
                 except ProviderUnavailable as refused:
@@ -198,6 +198,12 @@ def recording_date(audio):
     if not match: return None
     day, hour, minute, second = match.groups()
     return dt.datetime.fromisoformat(f'{day}T{hour}:{minute}:{second}+00:00').astimezone().date().isoformat()
+
+
+def real_names():
+    """The right spellings alone, for a speech model that can listen for them."""
+    lines = str(CONFIG.get('dictionary') or '').splitlines()
+    return [name for name in (line.split('=')[0].strip() for line in lines) if name][:100]
 
 
 def dictionary():

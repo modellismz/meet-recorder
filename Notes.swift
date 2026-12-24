@@ -734,7 +734,7 @@ final class NotesController: NSWindowController, NSTableViewDataSource, NSTableV
             let chosen = app.modelID(provider), configured = Endpoints.shared.model("llm", provider)
             // Model IDs are deployment-specific, so the configured and the stored model are always offered on top of the filtered catalog.
             let nonText = ["embedding", "asr", "whisper", "transcribe", "tts", "realtime", "audio", "image", "ocr", "speech", "stt"]
-            var options = (app.defaults.stringArray(forKey: "models." + provider.account) ?? (provider == .openai ? ["gpt-4.1-mini", "gpt-4o-mini"] : [])).filter { !nonText.contains(where: $0.lowercased().contains) }
+            var options = (app.defaults.stringArray(forKey: "models." + provider.account) ?? (provider == .openai ? ["gpt-6.1-terra", "gpt-6-luna"] : [])).filter { !nonText.contains(where: $0.lowercased().contains) }
             for model in [configured, chosen] where !model.isEmpty && !options.contains(model) { options.insert(model, at: 0) }
             guard options.count > 12 else { options.forEach { add($0, provider, $0, to: menu) }; continue }
             add(chosen, provider, chosen, to: menu)

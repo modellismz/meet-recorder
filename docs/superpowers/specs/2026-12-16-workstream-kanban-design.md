@@ -73,7 +73,8 @@ a question. Files are rewritten on each open.
 
 `Agent/dictionary.txt` holds one `right spelling = heard, heard` per line. The person edits it, the app
 adds to it from **Correct “…”**, and the agent adds to it when corrected. It goes with every minutes,
-Ask and match request. It is not sent to speech recognition, so transcripts keep what was heard.
+Ask and match request. The right spellings also go to
+OpenAI transcription as keywords. The gateway's Whisper model got no better with them.
 
 API keys live in `.env` beside endpoints.json (mode 600). A Keychain item trusts one exact build of a
 locally signed app, so each rebuild asked for the login password.

@@ -267,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The text model the person picked for a provider, or the one its endpoint is configured with.
     func modelID(_ provider: Provider) -> String {
         let value = defaults.string(forKey: "model." + provider.account) ?? Endpoints.shared.model("llm", provider)
-        return provider == .codex ? "" : value.isEmpty && provider == .openai ? "gpt-4.1-mini" : value
+        return provider == .codex ? "" : value.isEmpty && provider == .openai ? "gpt-6.1-terra" : value
     }
     /// One pipeline child. Its request goes in on stdin, one JSON event per line comes back, and both
     /// callbacks arrive on the main queue. Every model call takes this road, so none can skip the

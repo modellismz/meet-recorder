@@ -89,13 +89,13 @@ final class SettingsController: NSWindowController {
         let provider = asrProvider.indexOfSelectedItem
         let gatewayASRModel = Endpoints.shared.model("asr", .gateway)
         let choices = asrKeys[safe: provider] == "gateway" ? Self.asrChoices(app.defaults.stringArray(forKey: "models.Gateway"), gatewayASRModel)
-            : (app.defaults.stringArray(forKey: "models.OpenAI")?.filter(Self.isASR) ?? ["gpt-4o-transcribe", "gpt-4o-mini-transcribe"])
+            : (app.defaults.stringArray(forKey: "models.OpenAI")?.filter(Self.isASR) ?? ["gpt-transcribe"])
         asrModel.removeAllItems(); asrModel.addItems(withObjectValues: choices)
         let key = asrKeys[safe: provider] ?? "local"
         let savedProvider = app.afterMeetingASR
         // Each provider keeps its own ASR model so the OpenAI fallback never sends a gateway model ID.
         asrModel.stringValue = app.defaults.string(forKey: "asrModel." + key) ?? (savedProvider == key ? app.defaults.string(forKey: "asrModel") : nil)
-            ?? (key == "gateway" ? gatewayASRModel : key == "openai" ? "gpt-4o-transcribe" : "whisper-turbo-q4")
+            ?? (key == "gateway" ? gatewayASRModel : key == "openai" ? "gpt-transcribe" : "whisper-turbo-q4")
         asrModel.isEnabled = provider != 0
     }
     @discardableResult func persist() -> Bool {
