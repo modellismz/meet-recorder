@@ -6,27 +6,21 @@ private enum Phase { case idle, starting, recording, saving, generating, cancell
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     let recorder = Recorder()
-    let titleLabel = NSTextField(labelWithString: "Meet Recorder")
-    let status = NSTextField(wrappingLabelWithString: "Ready to record")
+    let status = StatusLine(labelWithString: "")
     let clock = NSTextField(labelWithString: "00:00:00")
-    let systemLabel = NSTextField(labelWithString: "System")
-    let micLabel = NSTextField(labelWithString: "Mic")
     let systemMeter = NSLevelIndicator()
     let micMeter = NSLevelIndicator()
     let mic = NSButton(checkboxWithTitle: "Include microphone", target: nil, action: nil)
-    let record = NSButton(title: "Record", target: nil, action: nil)
+    let record = FilledButton(title: "Record", target: nil, action: nil)
     let generate = NSButton(title: "Generate MoM", target: nil, action: nil)
-    let choose = NSButton(title: "Choose recording…", target: nil, action: nil)
-    let reveal = NSButton(title: "Show in Finder", target: nil, action: nil)
-    let copy = NSButton(title: "Copy MoM", target: nil, action: nil)
+    let choose = NSButton(title: "Choose audio…", target: nil, action: nil)
+    let copy = Theme.icon("doc.on.doc", "Copy this tab", nil, #selector(NotesController.copyNote))
     let cancel = NSButton(title: "Cancel", target: nil, action: nil)
-    let notesButton = NSButton(title: "Notes", target: nil, action: nil)
     var notesStore: NotesStore?
     var notesController: NotesController?
-    let settings = NSButton()
-    let fileLabel = NSTextField(labelWithString: "No recording selected")
-    let progress = NSProgressIndicator()
-    private var phase: Phase = .idle
+    let settings = Theme.icon("gearshape", "Settings", nil, #selector(AppDelegate.showSettings))
+    let progress = ProgressLine()
+    fileprivate var phase: Phase = .idle
     var started: Date?
     var timer: Timer?
     var selected: URL?
@@ -38,7 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// needs its own flag: without one, Generate MoM stayed enabled while a question was in flight
     /// and two children could write the same bundle's Python cache with the same credentials.
     var asking = false
-    var pipelineError: String?
+    var syncProcess: Process?
+    /// The meeting being compared with its work-stream's board.
+    var syncing: String?
     var captureIssue: String?
     let defaults = UserDefaults.standard
     var summaryProvider = Provider.stored(UserDefaults.standard.string(forKey: "summaryProvider"))
@@ -94,7 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu = menu
         do {
             let store = try NotesStore(); notesStore = store; try store.importHistory(from: recordingsRoot)
-            let workspace = NotesController(store: store, app: self); notesController = workspace; window = workspace.window
+            let streams = try WorkstreamStore(root: store.root.deletingLastPathComponent().appendingPathComponent("Workstreams"))
+            let workspace = NotesController(store: store, streams: streams, app: self); notesController = workspace; window = workspace.window
             if store.notes.isEmpty { workspace.addNote() }
         } catch {
             let alert = NSAlert(error: error); alert.runModal(); NSApp.terminate(nil); return
@@ -130,20 +127,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func saveCurrentNote() { _ = notesController?.flush() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showNotes(); return true }
 
+    var hasAudio: Bool { selected.map { FileManager.default.fileExists(atPath: $0.path) } == true }
     func refresh() {
-        let idle = phase == .idle && !asking
+        let idle = phase == .idle && !asking, generating = phase == .generating || phase == .cancelling
         record.title = phase == .recording ? "Stop & Save" : phase == .saving ? "Saving…" : "Record"
-        record.isEnabled = idle || phase == .recording; record.contentTintColor = Theme.color("accent-ink"); record.bezelColor = phase == .recording ? Theme.color("danger") : Theme.accent
+        record.isEnabled = idle || phase == .recording; record.bezelColor = phase == .recording ? Theme.color("danger") : Theme.accent
         clock.isHidden = phase != .recording && phase != .starting && phase != .saving
-        mic.isEnabled = idle; settings.isEnabled = idle; choose.isEnabled = idle
-        reveal.isEnabled = idle && selected.map { FileManager.default.fileExists(atPath: $0.path) } == true
-        generate.title = notesController?.current?.mom == nil ? "Generate MoM" : "Regenerate MoM"
-        generate.isEnabled = idle && !asking && selected.map { FileManager.default.fileExists(atPath: $0.path) } == true
+        for control in [mic, settings, choose] { control.isEnabled = idle }
+        generate.title = notesController?.current?.mom == nil ? "Generate MoM" : "Regenerate"
+        generate.isEnabled = idle && hasAudio; generate.isHidden = generating; progress.isHidden = !generating
         copy.isEnabled = notesController?.current != nil
-        let cancellable = phase == .generating || asking
-        cancel.isHidden = !cancellable && phase != .cancelling; cancel.isEnabled = phase == .generating || asking
-        progress.isHidden = !cancellable && phase != .cancelling
-        notesController?.setBusy(!idle)
+        cancel.isHidden = !generating && !asking; cancel.isEnabled = phase != .cancelling
+        notesController?.arrange()
         statusItem?.button?.contentTintColor = phase == .recording ? .systemRed : nil
     }
 
@@ -157,10 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             do {
                 if workspace.live.state == .on {
                     let provider = workspace.liveProvider.indexOfSelectedItem == 1 ? Provider.gateway : .openai
-                    guard !(try Secrets.read(provider.account)).isEmpty else { throw RecorderError.message("Add the " + provider.account + " API key in Settings before enabling live translation.") }
+                    guard !Secrets.read(provider.account).isEmpty else { throw RecorderError.message("Add the " + provider.account + " API key in Settings before enabling live translation.") }
                 }
                 try await recorder.start(includeMic: mic.state == .on)
-                started = Date(); phase = .recording; status.stringValue = "● Recording · notes save automatically"
+                started = Date(); phase = .recording; status.stringValue = "Recording. Notes save by themselves"
                 if workspace.live.state == .on, let id = recordingNoteID {
                     let collector = LiveCollector(workspace: workspace, noteID: id); liveCollector = collector
                     let target = workspace.targetLanguage.indexOfSelectedItem == 0 ? "th" : "en"
@@ -172,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         let session = GatewayLiveTranslation(asrModel: defaults.string(forKey: "gatewayASRModel") ?? Endpoints.shared.model("asr", .gateway), textModel: defaults.string(forKey: "model.Gateway") ?? Endpoints.shared.model("llm", .gateway), target: target == "th" ? "Thai" : "English")
                         session.onEntry = { collector.receive($0) }; session.onStatus = { [weak self] in self?.status.stringValue = $0 }; gatewayLive = session
                         recorder.onPCM = { [weak session] pcm, speaker in session?.append(pcm, speaker: speaker) }
-                        status.stringValue = "● Recording · local-server captions in ~8-second batches"
+                        status.stringValue = "Recording. Captions arrive about every 8 seconds"
                     }
                 }
                 let ticker = Timer(timeInterval: 0.2, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
@@ -204,8 +199,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             do {
                 let url = try await recorder.stop(); recorder.onPCM = nil
                 if let id { try notesController?.attachAudio(url, to: id) }
-                select(url); status.stringValue = captureIssue == nil ? "Recording saved · generate MoM when ready" : "Partial recording saved · " + (captureIssue ?? "")
-            } catch { status.stringValue = "Save incomplete · source audio retained"; showError(error) }
+                select(url); status.stringValue = captureIssue == nil ? "Recording saved" : "Partial recording saved. " + (captureIssue ?? "")
+            } catch { status.stringValue = "Save incomplete, the source audio is kept"; showError(error) }
             started = nil; phase = .idle; refresh()
             if let realtime { await realtime.finish() }
             if let gateway { await gateway.finish() }
@@ -231,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 do {
                     if workspace.current?.audio != nil || workspace.current == nil { workspace.addNote() }
                     if let id = workspace.currentID { try workspace.attachAudio(url, to: id) }
-                    self.select(url); self.status.stringValue = "Audio attached · generate MoM when ready"
+                    self.select(url); self.status.stringValue = "Audio attached"
                 } catch { self.showError(error) } }
         }
     }
@@ -239,165 +234,179 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let selected else { return }
         guard FileManager.default.fileExists(atPath: selected.path) else {
             refresh()
-            showError(RecorderError.message("The recording was moved or removed. Use Choose recording… to select it again."))
+            showError(RecorderError.message("The recording was moved or removed. Use Choose audio… to select it again."))
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([selected])
     }
     @objc func generateOrOpen() { runPipeline() }
-    @objc func regenerate() { guard phase == .idle, selected != nil else { return }; runPipeline() }
     func runPipeline() {
-        guard !asking, phase == .idle, let audio = selected,
-              let python = runtime["python"], let model = runtime["model"], let codex = runtime["codex"],
-              let script = Bundle.main.url(forResource: "mom_pipeline", withExtension: "py") else {
-            showError(RecorderError.message("The MoM runtime is missing. Rebuild the app in its project folder.")); return
-        }
-        for path in ([python, model] + (summaryProvider == .codex ? [codex] : [])) where !FileManager.default.fileExists(atPath: path) {
-            showError(RecorderError.message("Required runtime not found: \(path)")); return
-        }
-        guard let workspace = notesController, workspace.flush(), let note = workspace.current else { return }
-        generationNoteID = note.id
-        let process = Process(); let pipe = Pipe(); let input = Pipe()
-        process.executableURL = URL(fileURLWithPath: python)
-        let language = defaults.string(forKey: "outputLanguage") ?? "English"
-        process.arguments = ["-u", script.path, "--audio", audio.path, "--model", model, "--codex", codex,
-                             "--title", note.title,
-                             "--names", note.attendees ?? defaults.string(forKey: "nameAliases") ?? "",
-                             "--language", language, "--source-language", defaults.string(forKey: "sourceLanguage") ?? "auto",
-                             "--provider", summaryProvider == .codex ? "codex" : summaryProvider == .gateway ? "gateway" : "openai",
-                             "--llm-model", workspace.model.stringValue,
-                             "--asr-provider", afterMeetingASR,
-                             "--asr-model", defaults.string(forKey: "asrModel") ?? Endpoints.shared.model("asr", .gateway),
-                             "--request-config-stdin"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        // Python writing byte code into Contents/Resources after signing breaks the bundle seal, so the child never writes it.
-        environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        process.environment = environment; process.standardOutput = pipe; process.standardError = pipe; process.standardInput = input
-        self.process = process; pipelineError = nil; minutes = nil; minutesText = nil
-        phase = .generating; progress.doubleValue = 0; status.stringValue = "Starting transcription…"; refresh()
+        guard !asking, phase == .idle, let audio = selected, let workspace = notesController, workspace.flush(), let note = workspace.current else { return }
+        generationNoteID = note.id; minutes = nil; minutesText = nil
         do {
-            var credentials: [String: String] = [:]
-            let asr = afterMeetingASR
-            // The OpenAI fallback is opt-out; both keys are read so the pipeline can switch providers.
-            let fallback = defaults.object(forKey: "fallbackOpenAI") as? Bool ?? true
-            if summaryProvider == .gateway || asr == "gateway" || fallback { credentials["Gateway"] = try Secrets.read("Gateway") }
-            if summaryProvider == .openai || asr == "openai" || fallback { credentials["OpenAI"] = try Secrets.read("OpenAI") }
-            let request: [String: Any] = ["credentials": credentials, "notes": note.body, "fallbackOpenAI": fallback,
-                "asrModels": ["gateway": defaults.string(forKey: "asrModel.gateway") ?? Endpoints.shared.model("asr", .gateway),
-                              "openai": defaults.string(forKey: "asrModel.openai") ?? Endpoints.shared.model("asr", .openai)],
-                "llmModels": ["gateway": defaults.string(forKey: "model.Gateway") ?? Endpoints.shared.model("llm", .gateway),
-                              "openai": defaults.string(forKey: "model.OpenAI") ?? Endpoints.shared.model("llm", .openai)]]
-            let config = try JSONSerialization.data(withJSONObject: request)
-            try process.run(); try input.fileHandleForWriting.write(contentsOf: config); try input.fileHandleForWriting.close()
-        }
-        catch { if process.isRunning { process.terminate() }; try? input.fileHandleForWriting.close(); self.process = nil; phase = .idle; refresh(); showError(error); return }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var buffer = Data()
-            while true {
-                let data = pipe.fileHandleForReading.availableData
-                if data.isEmpty { break }
-                buffer.append(data)
-                while let newline = buffer.firstIndex(of: 10) {
-                    let line = buffer.prefix(upTo: newline); buffer.removeSubrange(...newline)
-                    if let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
-                        DispatchQueue.main.async { self?.handle(event) }
-                    }
-                }
-            }
-            process.waitUntilExit()
-            let code = process.terminationStatus
-            DispatchQueue.main.async {
-                guard let self else { return }
-                let cancelled = self.phase == .cancelling || code == 130
-                self.process = nil; self.phase = .idle; self.refresh()
-                if cancelled { self.status.stringValue = "Cancelled · transcript progress is saved" }
-                else if code != 0 { self.status.stringValue = "Generation stopped · retry to resume"; self.showError(RecorderError.message(self.pipelineError ?? "MoM generation failed. Check Codex login and available disk space.")) }
-                else if self.minutes == nil { self.showError(RecorderError.message("Generation finished without a MoM file. Retry.")) }
-            }
-        }
+            process = try startPipeline(summaryProvider, audio: audio.path, arguments: [
+                "--title", note.title, "--names", note.attendees ?? defaults.string(forKey: "nameAliases") ?? "",
+                "--source-language", defaults.string(forKey: "sourceLanguage") ?? "auto", "--asr-provider", afterMeetingASR,
+                "--asr-model", defaults.string(forKey: "asrModel") ?? Endpoints.shared.model("asr", .gateway)],
+                request: ["notes": note.body, "context": streamContext(note.id),
+                          "asrModels": ["gateway": defaults.string(forKey: "asrModel.gateway") ?? Endpoints.shared.model("asr", .gateway),
+                                        "openai": defaults.string(forKey: "asrModel.openai") ?? Endpoints.shared.model("asr", .openai)]],
+                onEvent: { [weak self] in self?.handle($0) },
+                onExit: { [weak self] code, failure in
+                    guard let self else { return }
+                    let cancelled = self.phase == .cancelling || code == 130
+                    self.process = nil; self.phase = .idle; self.refresh()
+                    if cancelled { self.status.stringValue = "Cancelled, transcript progress is saved" }
+                    else if code != 0 { self.status.stringValue = "Generation stopped, try again to resume"; self.showError(RecorderError.message(failure ?? "MoM generation failed. Check Codex login and available disk space.")) }
+                    else if self.minutes == nil { self.showError(RecorderError.message("Generation finished without a MoM file. Retry.")) }
+                    else { self.syncStreams() }
+                })
+        } catch { showError(error); return }
+        phase = .generating; progress.doubleValue = 0; status.stringValue = "Starting transcription…"; refresh()
     }
-    /// One question about the open meeting, answered by the same child process and the same provider
-    /// rules as Generate MoM. That reuse is the point: a question cannot spend more than its budget,
-    /// bypass the provider breaker, or fall back to another provider without the user's consent.
-    func ask(_ question: String, transcript: String, minutes: String, note: MeetingNote,
-             onAnswer: @escaping ([String: Any]) -> Void, onRefusal: @escaping (String) -> Void) {
-        guard questionProcess == nil else { onRefusal("A question is already on its way."); return }
-        guard let python = runtime["python"],
+    /// The text model the person picked for a provider, or the one its endpoint is configured with.
+    func modelID(_ provider: Provider) -> String {
+        let value = defaults.string(forKey: "model." + provider.account) ?? Endpoints.shared.model("llm", provider)
+        return provider == .codex ? "" : value.isEmpty && provider == .openai ? "gpt-6.1-terra" : value
+    }
+    /// One pipeline child. Its request goes in on stdin, one JSON event per line comes back, and both
+    /// callbacks arrive on the main queue. Every model call takes this road, so none can skip the
+    /// request budget, the provider rules or the fallback consent.
+    func startPipeline(_ provider: Provider, audio: String, arguments: [String] = [], request: [String: Any],
+                       onEvent: @escaping ([String: Any]) -> Void, onExit: @escaping (Int32, String?) -> Void) throws -> Process {
+        guard let python = runtime["python"], FileManager.default.fileExists(atPath: python), let model = runtime["model"],
               let script = Bundle.main.url(forResource: "mom_pipeline", withExtension: "py") else {
-            onRefusal("The MoM runtime is missing. Rebuild the app in its project folder."); return
+            throw RecorderError.message("The MoM runtime is missing. Rebuild the app in its project folder.")
         }
-        let provider: Provider = summaryProvider == .openai ? .openai : .gateway
+        // The OpenAI fallback is opt-out; both keys are read so the pipeline can switch providers.
         let fallback = defaults.object(forKey: "fallbackOpenAI") as? Bool ?? true
         var credentials: [String: String] = [:]
-        do {
-            if provider == .gateway || fallback { credentials["Gateway"] = try Secrets.read("Gateway") }
-            if provider == .openai || fallback { credentials["OpenAI"] = try Secrets.read("OpenAI") }
-        } catch { onRefusal(error.localizedDescription); return }
-        let process = Process(); let pipe = Pipe(); let input = Pipe()
+        for candidate in [Provider.gateway, .openai] where provider == candidate || fallback || arguments.contains(candidate.rawValue.lowercased()) {
+            credentials[candidate.account] = Secrets.read(candidate.account)
+        }
+        let config = try JSONSerialization.data(withJSONObject: request.merging(["credentials": credentials, "dictionary": Terms.text, "fallbackOpenAI": fallback,
+            "llmModels": ["gateway": modelID(.gateway), "openai": modelID(.openai)]]) { own, _ in own })
+        let process = Process(), output = Pipe(), input = Pipe()
         process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = ["-u", script.path, "--audio", note.audio ?? "/dev/null",
-                             "--model", runtime["model"] ?? "/dev/null", "--codex", runtime["codex"] ?? "/dev/null",
-                             "--provider", provider == .openai ? "openai" : "gateway",
-                             "--llm-model", provider == .openai
-                                ? (defaults.string(forKey: "model.OpenAI") ?? Endpoints.shared.model("llm", .openai))
-                                : (notesController?.model.stringValue ?? Endpoints.shared.model("llm", .gateway)),
-                             "--language", defaults.string(forKey: "outputLanguage") ?? "English",
-                             "--request-config-stdin"]
-        var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        process.environment = environment; process.standardOutput = pipe; process.standardError = pipe; process.standardInput = input
-        questionProcess = process; asking = true
-        status.stringValue = "Asking about this meeting…"
-        refresh()
-        let request: [String: Any] = ["credentials": credentials, "fallbackOpenAI": fallback,
-            "llmModels": ["gateway": defaults.string(forKey: "model.Gateway") ?? Endpoints.shared.model("llm", .gateway),
-                          "openai": defaults.string(forKey: "model.OpenAI") ?? Endpoints.shared.model("llm", .openai)],
-            "ask": ["question": question, "transcript": transcript, "minutes": minutes,
-                    "transcriptPath": note.transcriptFile ?? ""]]
-        let config: Data
-        do { config = try JSONSerialization.data(withJSONObject: request) }
-        catch { questionProcess = nil; asking = false; refresh(); onRefusal(error.localizedDescription); return }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                try process.run()
-                try input.fileHandleForWriting.write(contentsOf: config)
-                try input.fileHandleForWriting.close()
-            } catch {
-                if process.isRunning { process.terminate() }
-                try? input.fileHandleForWriting.close()
-                DispatchQueue.main.async {
-                    self?.questionProcess = nil; self?.asking = false; self?.refresh()
-                    onRefusal(error.localizedDescription)
-                }
-                return
-            }
-            // Buffer on newlines: a JSON event can arrive in pieces, and a half-read answer event
-            // would otherwise look like the endpoint having said nothing.
-            var buffer = Data(), answer: [String: Any]?, failure: String?
-            while true {
-                let data = pipe.fileHandleForReading.availableData
-                if data.isEmpty { break }
+        process.arguments = ["-u", script.path, "--audio", audio, "--model", model, "--codex", runtime["codex"] ?? "/dev/null",
+                             "--provider", provider.rawValue.lowercased(), "--llm-model", modelID(provider),
+                             "--language", defaults.string(forKey: "outputLanguage") ?? "English", "--request-config-stdin"] + arguments
+        // Python writing byte code into Contents/Resources after signing breaks the bundle seal, so the child never writes it.
+        process.environment = Tool.environment.merging(["PYTHONDONTWRITEBYTECODE": "1"]) { _, new in new }
+        process.standardOutput = output; process.standardError = output; process.standardInput = input
+        try process.run()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: String?, buffer = Data()
+            do { try input.fileHandleForWriting.write(contentsOf: config) } catch { failure = error.localizedDescription }
+            try? input.fileHandleForWriting.close()
+            // Buffer on newlines: a JSON event can arrive in pieces.
+            while case let data = output.fileHandleForReading.availableData, !data.isEmpty {
                 buffer.append(data)
                 while let newline = buffer.firstIndex(of: 10) {
                     let line = buffer.prefix(upTo: newline); buffer.removeSubrange(...newline)
                     guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                    switch event["event"] as? String {
-                    case "complete": answer = event
-                    case "error": failure = event["message"] as? String
-                    default: break
-                    }
+                    if event["event"] as? String == "error" { failure = event["message"] as? String }
+                    DispatchQueue.main.async { onEvent(event) }
                 }
             }
             process.waitUntilExit()
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { onExit(process.terminationStatus, failure) }
+        }
+        return process
+    }
+    /// A small request that reads text only. Codex has no such route, so it goes to the gateway.
+    func textRequest(_ request: [String: Any], audio: String?, done: @escaping (Result<[String: Any], Error>) -> Void) throws -> Process {
+        var answer: [String: Any]?
+        return try startPipeline(summaryProvider == .openai ? .openai : .gateway, audio: audio ?? "/dev/null", request: request,
+            onEvent: { if $0["event"] as? String == "complete" { answer = $0 } },
+            onExit: { _, failure in done(answer.map(Result.success) ?? .failure(RecorderError.message(failure ?? "The model did not answer."))) })
+    }
+    func ask(_ question: String, transcript: String, minutes: String, note: MeetingNote,
+             onAnswer: @escaping ([String: Any]) -> Void, onRefusal: @escaping (String) -> Void) {
+        guard questionProcess == nil else { onRefusal("A question is already on its way."); return }
+        do {
+            questionProcess = try textRequest(["context": streamContext(note.id), "ask": ["question": question, "transcript": transcript, "minutes": minutes,
+                                                                                         "transcriptPath": note.transcriptFile ?? ""]], audio: note.audio) { [weak self] result in
                 self?.questionProcess = nil; self?.asking = false
-                self?.status.stringValue = self?.phase == .idle ? (self?.status.stringValue ?? "") : self?.status.stringValue ?? ""
+                // The answer is in the thread; "Asking…" must not outlive the request.
+                if self?.status.stringValue == "Asking about this meeting…" { self?.status.stringValue = "" }
                 self?.refresh()
-                if let answer { onAnswer(answer) }
-                else { onRefusal(failure ?? "The question could not be answered.") }
+                switch result { case .success(let answer): onAnswer(answer); case .failure(let error): onRefusal(error.localizedDescription) }
             }
+        } catch { onRefusal(error.localizedDescription); return }
+        asking = true; status.stringValue = "Asking about this meeting…"; refresh()
+    }
+
+    // MARK: Work-streams and agents
+
+    /// The name the board's Mine filter looks for.
+    var myName: String {
+        [defaults.string(forKey: "myName"), defaults.string(forKey: "nameAliases")?.components(separatedBy: ",").first, "Model"]
+            .compactMap { $0?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }!
+    }
+    func streamContext(_ noteID: String) -> String { String((notesController?.streams.stream(for: noteID)?.context ?? "").prefix(20_000)) }
+    /// Puts a meeting in a work-stream, or in none, and compares its actions with the board there.
+    func track(_ noteID: String, in stream: Workstream?) {
+        do { try notesController?.streams.track(noteID, in: stream?.id) } catch { showError(error); return }
+        syncStreams()
+    }
+    /// Compares the oldest tracked meeting whose minutes the board has not seen, then the next. A stream
+    /// with proposals waiting is skipped: work the person has not accepted yet cannot be recognised, so
+    /// matching ahead of them would bring the same work in twice.
+    func syncStreams() {
+        guard syncing == nil, let workspace = notesController else { return }
+        let store = workspace.streams
+        func date(_ note: MeetingNote) -> Date { note.audioStart ?? note.created }
+        let next = store.streams.flatMap { stream in
+            stream.meetings.compactMap { id -> (stream: Workstream, note: MeetingNote, file: URL)? in
+                guard let note = workspace.store.notes.first(where: { $0.id == id }), let file = ActionBoardLoader.minutesFile(for: note),
+                      stream.synced[id] != file.path, stream.pending.allSatisfy({ $0.source.noteID == id }), FileManager.default.fileExists(atPath: file.path) else { return nil }
+                return (stream, note, file)
+            }
+        }.min { date($0.note) < date($1.note) }
+        guard let next else { return }
+        let minutes = (try? JSONSerialization.jsonObject(with: Data(contentsOf: next.file))) as? [String: Any] ?? [:]
+        let actions = minutes["actions"] as? [[String: Any]] ?? [], source = Card.Source(noteID: next.note.id, date: date(next.note), evidence: "")
+        let finish = { [weak self] (reply: [String: Any]?) in
+            self?.syncProcess = nil; self?.syncing = nil
+            do {
+                try store.edit(next.stream.id) { stream in
+                    guard stream.meetings.contains(next.note.id) else { return }
+                    stream.propose(actions, from: source, reply: reply); stream.synced[next.note.id] = next.file.path
+                }
+                workspace.board.rebuild(); self?.syncStreams()
+            } catch { workspace.board.say("Could not save. " + error.localizedDescription, failed: true) }
+        }
+        let cards = next.stream.matchable
+        if cards.isEmpty && actions.allSatisfy({ ($0["title"] as? String)?.isEmpty == false }) { finish([:]); return }
+        syncing = next.note.title
+        do {
+            syncProcess = try textRequest(["match": [
+                "actions": actions.map { $0.filter { ["owner", "title", "deliverable", "target"].contains($0.key) } },
+                "meeting": ["title": next.note.title, "summary": minutes["summary"] ?? [], "decisions": minutes["decisions"] ?? []],
+                "cards": cards.map { ["id": $0.id, "title": $0.title, "detail": $0.detail, "owner": $0.owner ?? "", "state": $0.column.title] }]], audio: nil) { finish(try? $0.get()) }
+        } catch { finish(nil) }
+        workspace.board.rebuild()
+    }
+
+    func askInAgent(noteID: String) {
+        guard notesController?.flush() == true, let store = notesStore, let note = store.notes.first(where: { $0.id == noteID }) else { return }
+        openAgent(note.title, [("Minutes", note.mom ?? ""), ("Notes", note.body), ("Transcript", timed(note)), ("Work-stream", streamContext(noteID))])
+    }
+    func askInAgent(stream: Workstream) {
+        let meetings = stream.meetings.compactMap { id in notesStore?.notes.first { $0.id == id } }.sorted { $0.created > $1.created }
+        openAgent(stream.name, [("Board", stream.context)] + meetings.flatMap { note in
+            let name = (note.audioStart ?? note.created).formatted(.iso8601.year().month().day()) + " " + note.title
+            return [(name + " minutes", note.mom ?? ""), (name + " transcript", timed(note))]
+        })
+    }
+    private func timed(_ note: MeetingNote) -> String {
+        let segments = notesStore?.transcriptSegments(note) ?? []
+        return segments.isEmpty ? notesStore?.transcriptText(note) ?? "" : segments.map { "[\(Media.length(max(1, $0.start)))] \($0.text)" }.joined(separator: "\n")
+    }
+    private func openAgent(_ subject: String, _ files: [(name: String, text: String)]) {
+        Task { @MainActor in
+            do { try Agent.write(subject, files); try await Agent.open() } catch { showError(error) }
         }
     }
 
@@ -412,8 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 catch { showError(error) }
             }
             let engine = (event["engine"] as? String) ?? ""
-            status.stringValue = "MoM ready · review owners and dates before sharing" + (engine.contains("fell back") || engine.contains("ran on") ? " · some steps used the OpenAI fallback" : ""); progress.doubleValue = 1
-        case "error": pipelineError = event["message"] as? String
+            status.stringValue = "Minutes ready. Check owners and dates before sharing" + (engine.contains("fell back") || engine.contains("ran on") ? ". Some steps used OpenAI" : ""); progress.doubleValue = 1
         default: break
         }
     }
@@ -423,16 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             status.stringValue = "Question cancelled"; refresh(); return
         }
         guard phase == .generating else { return }
-        phase = .cancelling; status.stringValue = "Cancelling · keeping saved progress…"; refresh(); process?.terminate()
-    }
-    @objc func copyMinutes() {
-        guard let minutes else { return }
-        let email = minutes.deletingLastPathComponent().appendingPathComponent("MoM.email.html")
-        let source = FileManager.default.fileExists(atPath: email.path) ? email : minutes
-        guard let document = try? String(contentsOf: source, encoding: .utf8) else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(document, forType: .html)
-        if let minutesText, let text = try? String(contentsOf: minutesText, encoding: .utf8) { NSPasteboard.general.setString(text, forType: .string) }
-        status.stringValue = "MoM copied · paste into your email"
+        phase = .cancelling; status.stringValue = "Cancelling, saved progress is kept"; refresh(); process?.terminate()
     }
     @objc func showSettings() {
         guard phase == .idle else { return }
@@ -457,8 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let alert = NSAlert(); alert.messageText = "Finish the current task first"; alert.informativeText = "Use Stop & Save while recording, or Cancel while generating MoM or waiting for an answer."; alert.runModal(); return .terminateCancel
         }
         // Nothing should be left holding a credential after the app is gone.
-        process?.terminate(); questionProcess?.terminate()
-        process = nil; questionProcess = nil
+        for child in [process, questionProcess, syncProcess] where child?.isRunning == true { child?.terminate() }
         if let controller = notesController, !controller.flush() { controller.showWindow(nil); return .terminateCancel }
         return .terminateNow
     }

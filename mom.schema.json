@@ -9,12 +9,13 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "owner": {"type": ["string", "null"]},
+        "title": {"type": "string"},
         "deliverable": {"type": "string"},
         "target": {"type": ["string", "null"]},
         "status": {"type": "string", "enum": ["agreed", "proposed", "confirm"]},
         "evidence": {"type": "string"}
       },
-      "required": ["owner", "deliverable", "target", "status", "evidence"]
+      "required": ["owner", "title", "deliverable", "target", "status", "evidence"]
     }},
     "recommendations": {"type": "array", "items": {"type": "string"}},
     "open_questions": {"type": "array", "items": {"type": "string"}}

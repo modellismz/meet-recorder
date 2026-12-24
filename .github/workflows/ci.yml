@@ -30,7 +30,7 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/typecheck"
           cat Main.swift App.swift Notes.swift Ask.swift Board.swift API.swift MeetingDetection.swift Settings.swift \
-              Theme.swift DocumentFormatter.swift Startup.swift > "$RUNNER_TEMP/typecheck/main.swift"
+              Theme.swift DocumentFormatter.swift Startup.swift Workstream.swift Integrations.swift > "$RUNNER_TEMP/typecheck/main.swift"
           xcrun swiftc -typecheck -sdk "$(xcrun --show-sdk-path --sdk macosx)" -swift-version 5 \
             -target arm64-apple-macosx15.0 "$RUNNER_TEMP/typecheck/main.swift"
 
@@ -42,7 +42,7 @@ jobs:
           xcrun swiftc -sdk "$(xcrun --show-sdk-path --sdk macosx)" -swift-version 5 -Onone \
             -target arm64-apple-macosx15.0 "$RUNNER_TEMP/typecheck/main.swift" -o "$RUNNER_TEMP/typecheck/MeetRecorder" \
             -framework Cocoa -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia -framework Security \
-            -framework UserNotifications -framework CoreAudio -framework ServiceManagement
+            -framework CoreAudio -framework ServiceManagement
           "$RUNNER_TEMP/typecheck/MeetRecorder" --ui-self-test
 
       - name: Unit tests

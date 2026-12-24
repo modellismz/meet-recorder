@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 ENDPOINTS_PATH = Path(os.environ.get('MEET_ENDPOINTS') or Path.home() / 'Library/Application Support/Meet Recorder/endpoints.json')
 OPENAI_BASE = 'https://api.openai.com/v1'
 MISSING_ENDPOINT = 'No endpoint is configured. Copy endpoints.example.json to ~/Library/Application Support/Meet Recorder/endpoints.json and set the gateway URL and model IDs.'
-OPENAI_MODEL_DEFAULTS = {'asr': {'openai': 'gpt-4o-transcribe'}, 'llm': {'openai': 'gpt-4.1-mini'}}
+OPENAI_MODEL_DEFAULTS = {'asr': {'openai': 'gpt-transcribe'}, 'llm': {'openai': 'gpt-6.1-terra'}}
 
 def endpoints():
     """Return (base URLs by provider, model IDs by kind and provider) from endpoints.json."""
@@ -151,10 +151,14 @@ class RemoteAPI:
         try: return json.loads(result['choices'][0]['message']['content'])
         except (KeyError,IndexError,TypeError,json.JSONDecodeError): raise RuntimeError('The model did not return valid minutes JSON. Try another text model.')
 
-    def transcribe(self, audio, model, filename='audio.mp3', content_type='audio/mpeg'):
+    def transcribe(self, audio, model, filename='audio.mp3', content_type='audio/mpeg', words=()):
         if not model: raise RuntimeError('Select an ASR model in Settings before generating MoM.')
         boundary = 'MeetRecorder-' + uuid.uuid4().hex
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{model}\r\n--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n').encode() + audio + f'\r\n--{boundary}--\r\n'.encode()
+        # Names from the dictionary. Only OpenAI's own models take them: a gateway Whisper model given a prompt got no better.
+        hints = [] if self.provider != 'openai' or not words or 'diarize' in model else \
+            [('keywords[]', word) for word in words] if 'gpt-transcribe' in model else [('prompt', ', '.join(words))]
+        fields = ''.join(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n' for name, value in [('model', model)] + hints)
+        body = (f'{fields}--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n').encode() + audio + f'\r\n--{boundary}--\r\n'.encode()
         result = self.request('/audio/transcriptions', body, 'multipart/form-data; boundary=' + boundary)
         if not isinstance(result.get('text'), str): raise RuntimeError('No transcript returned. Select a compatible ASR model.')
         return result['text']

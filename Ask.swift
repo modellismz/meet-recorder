@@ -1,4 +1,4 @@
-import Foundation
+import Cocoa
 
 /// Asking one question about the open meeting: what may be sent, what counts as an answer, and what
 /// a citation is allowed to claim.
@@ -20,80 +20,68 @@ struct AskTurn {
     var cost = ""
 }
 
-/// Draws the conversation so it can be read the way a person reads an answer: the reply first and
-/// largest, the evidence underneath it smaller, and each piece of evidence carrying its own verdict.
-/// Plain text made every line the same weight, which buried the answer under its own footnotes.
+/// Draws the conversation: the question in a bubble on the right, the answer as plain text on the
+/// page, and its evidence folded behind the one line that says how much of it held up.
 enum AskChat {
-    static func render(_ turns: [AskTurn], invitation: String) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        if turns.isEmpty { out.append(invitation, Theme.font("interface", size: 13), Theme.color("muted")); return out }
-        for turn in turns {
-            out.append("\n", Theme.font("interface", size: 13), Theme.color("muted"), spaceBefore: 6)
-            out.append(turn.question, Theme.font("interface", size: 13), Theme.color("accent-ink"),
-                       alignment: .right, spaceBefore: 2, indent: 96)
-            if turn.pending {
-                out.append("Searching this meeting's transcript…", Theme.font("interface", size: 12),
-                           Theme.color("muted"), spaceBefore: 6)
-                continue
-            }
-            let lines = turn.answer.split(separator: "\\n", omittingEmptySubsequences: true).map(String.init)
-            for (index, line) in lines.enumerated() {
-                if line.hasPrefix("· ") || line.hasPrefix("- ") {
-                    out.append("  " + line, Theme.font("interface", size: 12.5), Theme.color("ink"),
-                               spaceBefore: 3, hanging: true)
-                } else {
-                    out.append(line, index == 0 ? Theme.font("interface", size: 14) : Theme.font("interface", size: 12.5),
-                               index == 0 ? Theme.color("ink") : Theme.color("muted"),
-                               spaceBefore: index == 0 ? 8 : 4)
-                }
-            }
-            if !turn.cites.isEmpty {
-                out.append("Evidence", Theme.font("interface", size: 11), Theme.color("muted"), spaceBefore: 10)
-                for cite in turn.cites {
-                    out.append(cite.quote, Theme.font("interface", size: 12), Theme.color("muted"),
-                               spaceBefore: 5, indent: 12)
-                    out.append(" " + cite.status.uppercased(), Theme.font("interface", size: 10),
-                               Theme.color("ink"), background: AskChat.tint(cite.status))
-                    if !cite.label.isEmpty {
-                        out.append("  " + cite.label, Theme.font("interface", size: 11), Theme.color("muted"))
-                    }
-                }
-            }
-            if !turn.tally.isEmpty {
-                out.append(turn.tally + (turn.cost.isEmpty ? "" : "  ·  " + turn.cost),
-                           Theme.font("interface", size: 11), Theme.color("muted"), spaceBefore: 8)
-            }
-        }
-        return out
+    /// Offered on an empty thread. One click asks; these are the questions minutes are read for.
+    static let suggestions = ["What was decided?", "Who has to do what, and by when?",
+                              "What is still open?", "สรุปประเด็นสำคัญของการประชุมนี้"]
+
+    /// The answer's lines. A model sometimes sends an escaped backslash-n instead of a newline, so both count.
+    static func lines(_ answer: String) -> [String] {
+        answer.replacingOccurrences(of: "\\n", with: "\n")
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
-    /// The verdict on a claim is the one thing worth colouring: accent means the words are where the
-    /// answer said they were, danger means the meeting never said them.
-    static func tint(_ status: String) -> NSColor {
-        // Two colours only, both tokens: the accent for a claim that held, danger for one that did
-        // not. A third colour for "cited one slice off" would read as a verdict of its own when the
-        // words really were said, just elsewhere.
-        switch status {
-        case "traced": return Theme.color("accent").withAlphaComponent(0.18)
-        case "unsupported": return Theme.color("danger").withAlphaComponent(0.18)
-        default: return Theme.color("rule")
-        }
+    static func verdict(_ cite: (quote: String, label: String, status: String)) -> String {
+        let words = ["traced": "Traced", "unsupported": "Not in the transcript", "wrong window": "Said at another time"][cite.status] ?? "In the transcript, which has no timestamps"
+        return words + (cite.label.isEmpty ? "" : ", " + cite.label)
     }
-}
 
-private extension NSMutableAttributedString {
-    func append(_ text: String, _ font: NSFont, _ color: NSColor, alignment: NSTextAlignment = .natural,
-                spaceBefore: CGFloat = 0, indent: CGFloat = 0, hanging: Bool = false, background: NSColor? = nil) {
-        let style = NSMutableParagraphStyle()
-        style.alignment = alignment
-        style.headIndent = indent + (hanging ? 12 : 0)
-        style.firstLineHeadIndent = hanging ? indent + 12 : indent
-        style.paragraphSpacingBefore = spaceBefore
-        style.lineSpacing = 2
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color,
-                                                         .paragraphStyle: style]
-        if let background { attributes[.backgroundColor] = background }
-        append(NSAttributedString(string: text, attributes: attributes))
+    /// What Copy puts on the pasteboard for the Ask tab: the thread as plain text, verdicts included.
+    static func plainText(_ turns: [AskTurn]) -> String {
+        turns.map { turn in
+            let answer = turn.pending ? ["A: (reading the transcript…)"]
+                : ["A: " + lines(turn.answer).joined(separator: "\n")] + turn.cites.map { "  “\($0.quote)” (\(verdict($0)))" } + [turn.tally, turn.cost].filter { !$0.isEmpty }
+            return (["Q: " + turn.question] + answer).joined(separator: "\n")
+        }.joined(separator: "\n\n")
+    }
+
+    static func text(_ text: String, size: CGFloat = 14, color: NSColor = Theme.ink, width: CGFloat) -> NSTextField {
+        let label = Theme.label(text, size: size, color: color, lines: 0); label.preferredMaxLayoutWidth = width
+        label.widthAnchor.constraint(lessThanOrEqualToConstant: width).isActive = true
+        return label
+    }
+
+    static func question(_ words: String, width: CGFloat) -> NSView {
+        Theme.stack([NSView(), SurfaceView("selection", radius: 12, holding: text(words, width: min(width * 0.7, 520)), insets: NSEdgeInsets(top: 7, left: 14, bottom: 7, right: 14))])
+    }
+
+    static func pending() -> NSView {
+        let spinner = NSProgressIndicator(); spinner.style = .spinning; spinner.controlSize = .small; spinner.startAnimation(nil)
+        return Theme.stack([spinner, Theme.label("Reading the transcript…", color: Theme.muted), NSView()])
+    }
+
+    static func answer(_ turn: AskTurn, index: Int, expanded: Bool, width: CGFloat, target: AnyObject, toggle: Selector) -> NSView {
+        let width = min(width, 680)
+        let stack = Theme.stack(lines(turn.answer).map { line in
+            guard let bullet = ["· ", "- ", "• ", "* "].first(where: line.hasPrefix) else { return text(line, width: width) }
+            let item = Theme.stack([Theme.label("•", size: 14, color: Theme.muted), text(String(line.dropFirst(bullet.count)), width: width - 16)]); item.alignment = .firstBaseline
+            return item
+        }, vertical: true, spacing: 6)
+        guard !turn.tally.isEmpty else { return stack }
+        let evidence = Theme.icon(expanded ? "chevron.down" : "chevron.right", expanded ? "Hide the quotes" : "Show the quotes", target, toggle)
+        evidence.title = turn.tally; evidence.imagePosition = .imageLeading; evidence.isBordered = false; evidence.tag = index; evidence.isEnabled = !turn.cites.isEmpty
+        stack.addArrangedSubview(evidence)
+        guard expanded else { return stack }
+        for cite in turn.cites {
+            stack.addArrangedSubview(Theme.stack([text("“" + cite.quote + "”", size: 13, width: width),
+                                                  text(verdict(cite), size: 12, color: cite.status == "unsupported" ? Theme.color("danger") : Theme.muted, width: width)], vertical: true, spacing: 1))
+        }
+        if !turn.cost.isEmpty { stack.addArrangedSubview(text(turn.cost, size: 12, color: Theme.muted, width: width)) }
+        return stack
     }
 }
 
@@ -190,11 +178,11 @@ enum MeetingQnA {
         // Only the segment json can support a window. A zero-length window is the pipeline saying it
         // has no anchors at all, not a meeting that began and ended at midnight.
         guard anchors == "json", let window = quote.window, window.count == 2, window[1] > window[0] else {
-            return anchors == "json" ? "segment \(quote.segment) · the cited segment is not in this transcript"
+            return anchors == "json" ? "segment \(quote.segment), the cited segment is not in this transcript"
                                      : "no timestamps available for this transcript"
         }
         let width = Media.length(window[1] - window[0])
-        return "window \(clock(window[0]))–\(clock(window[1]))" + (width.isEmpty ? "" : " · about \(width) of speech")
+        return "window \(clock(window[0]))–\(clock(window[1]))" + (width.isEmpty ? "" : ", about \(width) of speech")
     }
 
     /// A quote with no words in it proves nothing. `"some text".contains("")` is true, so an empty

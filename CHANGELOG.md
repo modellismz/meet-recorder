@@ -2,6 +2,31 @@
 
 ## 3.3.0 · in development
 
+- **Work-streams with a kanban board.** **Track** in a meeting puts it in a work-stream. Each work-stream has a board (To do, Doing, Done) whose cards keep an ID, owner, due text, source meetings and history, so finished work stays finished. After minutes are generated for a tracked meeting, one text request (`match` in `mom_pipeline.py`) compares its actions with the cards and proposes new cards, updates and finished ones; nothing changes until they are accepted. If that request fails, every action is proposed as new and the banner says so. Filters: **Mine** and search. Merges can be undone. This replaces the read-only Actions list; `Board.swift` still reads untracked meetings, shown under **Not tracked**.
+- **GitHub and GitLab issues on cards**, through the `gh` and `glab` sign-ins already on the Mac, so the app stores no token. A card can create or link an issue. Closing it upstream moves the card to Done, reopening moves it back, and moving a card asks before it touches the issue. Issue text joins the context of Generate MoM, Ask and the agent.
+- **Ask in an agent.** A button on a meeting and on a board writes the transcript, minutes or board into one folder and opens Claude Code there. Claude Code in Terminal and Codex can be chosen in Settings.
+- **A banner when a meeting starts.** Google Meet, Teams, Zoom and Webex windows bring up a floating banner with **Record** and **Notes only**, instead of a system notification that needed its own permission and was easy to miss.
+- **A dictionary of misheard words.** Select a wrong word and choose **Correct**: the notes and minutes are fixed and the spelling goes into `dictionary.txt`, which accompanies every later request. The agent reads and extends the same file. OpenAI transcription receives the right spellings as keywords.
+- **OpenAI defaults changed.** Transcription uses `gpt-transcribe`, because `gpt-4o-transcribe` shuts down on 26 February 2027. Minutes use `gpt-6.1-terra`.
+- **No more Keychain password prompt.** The two API keys moved to `~/Library/Application Support/Meet Recorder/.env`, readable only by the owner. The app no longer reads them from the Keychain.
+- **The model is visible before Generate MoM.** A pop-up beside the button names the endpoint and model that will receive the text; the configured gateway is the default. Ask shows the same pop-up.
+- **One toolbar instead of five rows.** Meetings, Board, recording options, Record and Settings share the native toolbar.
+- **Actions have a short title.** `mom.schema.json` requires a 3 to 7 word `title` per action. Older minutes still load.
+- **Ask reads like a chat.** The thread was one attributed string whose pieces were appended without paragraph breaks, so the question, the answer and every quote ran into a single paragraph. That paragraph took the question's right alignment and an accent-ink colour meant for text on an accent fill, which left the question nearly invisible and turned the answer into a wall. The tab now draws views instead:
+  - the question in a bubble on the right;
+  - the answer in a card on the left, with its first line largest and bullets as bullets;
+  - the evidence inside the card, one quote per row under its verdict chip (traced in accent, unsupported in danger, wrong window neutral), first three shown and the rest behind **Show all**;
+  - the request cost on the card's last line.
+
+  Other fixes in the same pass:
+  - A pending question shows a spinner card.
+  - The field clears when a question is sent and gets the question back if it is refused.
+  - "Asking about this meeting…" no longer stays in the status line after the answer arrives.
+  - An empty thread offers four starter questions.
+  - Thai questions use the body face, which has Thai glyphs.
+  - Copy on the Ask tab copies the thread as plain text with its verdicts.
+  - `--ui-self-test` draws an empty thread, a seven-quote answered thread, a pending turn, the expanded evidence and a narrow window. With `MEET_UI_SNAPSHOT_DIR` set, it saves each state as a PNG from the window server.
+
 - **The app opens again.** Since the Ask chat pass, launching put nothing on screen: `NotesController.init` pinned the Ask row's width to the Ask bar before the row was inside the bar, AppKit threw because the two views had no common ancestor, and it swallowed the exception inside `applicationDidFinishLaunching`. The process stayed alive with no window, no menu-bar icon and no crash report. The action board made the same mistake per row and would have thrown the first time it had a row to show. Both now add the view before pinning it.
 - **That cannot pass unnoticed again.** `--ui-self-test` builds the real workspace window from a throwaway store, opens all four tabs (Ask with a turn in it) and the action board with rows and empty, and lays the window out. It ended with exit 134 on the code before the fix and passes after; it also fails on the board mistake alone. `build.sh` runs it on the staged binary and refuses to install one that fails, and CI compiles the binary and runs it. The test puts the defaults domain back afterwards, so it never moves a person's selection or window.
 - **An exception now crashes instead of leaving a ghost.** `NSApplicationCrashOnExceptions` is set, so an AppKit exception ends the app with a crash report naming the line, instead of being swallowed with the app left running and invisible.

@@ -1,30 +1,22 @@
 import Foundation
 import Security
 
+/// API keys in one owner-only file, OPENAI_API_KEY= and GATEWAY_API_KEY=. A Keychain item is bound to the
+/// exact build that made it, because the signing identity is local, so macOS asked again after every rebuild.
 enum Secrets {
-    static let service = "local.thaisight.meetrecorder.api"
-    static func read(_ account: String) throws -> String {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-            kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return "" }
-        guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
-            throw RecorderError.message("Keychain access failed (\(status)). Unlock your login Keychain and retry.")
-        }
-        return value
+    static let file = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_ENV"] ?? NSHomeDirectory() + "/Library/Application Support/Meet Recorder/.env")
+    private static var lines: [String] { ((try? String(contentsOf: file, encoding: .utf8)) ?? "").components(separatedBy: .newlines).filter { !$0.isEmpty } }
+    private static func name(_ account: String) -> String { account.uppercased() + "_API_KEY=" }
+    static func read(_ account: String) -> String {
+        lines.last { $0.hasPrefix(name(account)) }.map { $0.dropFirst(name(account).count).trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) } ?? ""
     }
     static func save(_ value: String, account: String) throws {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-        let data = Data(value.utf8)
-        var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var item = query; item[kSecValueData as String] = data
-            item[kSecAttrLabel as String] = "Meet Recorder · " + account
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-            status = SecItemAdd(item as CFDictionary, nil)
+        let text = (lines.filter { !$0.hasPrefix(name(account)) } + [name(account) + value.trimmingCharacters(in: .whitespacesAndNewlines)]).joined(separator: "\n") + "\n"
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: file.path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600]) else {
+            throw RecorderError.message("Could not save the key to \(file.path).")
         }
-        guard status == errSecSuccess else { throw RecorderError.message("Could not save to Keychain (\(status)).") }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 }
 
@@ -108,7 +100,7 @@ final class APIClient: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
     }
     func request(_ provider: Provider, path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
         guard let base = provider.base else { throw RecorderError.message(Endpoints.missingText) }
-        let key = try Secrets.read(provider.account)
+        let key = Secrets.read(provider.account)
         guard !key.isEmpty else { throw RecorderError.message("Add the \(provider.account) API key in Settings.") }
         var request = URLRequest(url: URL(string: base + path)!)
         request.timeoutInterval = 90; request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -150,7 +142,7 @@ final class LiveTranslation {
     private let lock = NSLock()
     var started = Date()
     func start(includeMic: Bool, target: String) throws {
-        let key = try Secrets.read("OpenAI")
+        let key = Secrets.read("OpenAI")
         guard !key.isEmpty else { throw RecorderError.message("Add an OpenAI key in Settings to enable live translation.") }
         started = Date()
         for speaker in includeMic ? ["System", "You"] : ["System"] {
@@ -221,7 +213,7 @@ final class TranslationStream: @unchecked Sendable {
                         try await self.send(["type": "session.update", "session": ["audio": ["input": ["transcription": ["model": "gpt-realtime-whisper"]], "output": ["language": self.target]]]])
                     } else if type == "session.updated" {
                         self.queue.async { self.ready = true; self.flushBuffered() }
-                        self.onStatus?("Live translation connected · \(self.speaker)")
+                        self.onStatus?("Live translation connected, \(self.speaker)")
                     } else if type == "error" {
                         let error = event["error"] as? [String: Any]
                         throw RecorderError.message(error?["message"] as? String ?? "Live translation was rejected.")
@@ -240,7 +232,7 @@ final class TranslationStream: @unchecked Sendable {
                 }
             } catch {
                 self.queue.async {
-                    if !self.stopped { self.dropped = true; self.onStatus?("Live translation stopped · \(error.localizedDescription). Recording continues locally.") }
+                    if !self.stopped { self.dropped = true; self.onStatus?("Live translation stopped. \(error.localizedDescription). Recording continues locally.") }
                 }
             }
         }
@@ -272,17 +264,17 @@ final class TranslationStream: @unchecked Sendable {
     }
     func flushBuffered() {
         guard !stopped, !dropped else { return }
-        guard buffered.count < 48000 * 20 else { dropped = true; buffered.removeAll(); onStatus?("Live translation disconnected · recording is still saved locally."); return }
+        guard buffered.count < 48000 * 20 else { dropped = true; buffered.removeAll(); onStatus?("Live translation disconnected, recording is still saved locally."); return }
         guard ready, !buffered.isEmpty else { return }
         let data = buffered; buffered.removeAll(keepingCapacity: true)
         queuedBytes += data.count
-        guard queuedBytes < 48000 * 20 else { dropped = true; onStatus?("Live connection is behind · recording continues locally."); socket?.cancel(with: .goingAway, reason: nil); return }
+        guard queuedBytes < 48000 * 20 else { dropped = true; onStatus?("Live connection is behind, recording continues locally."); socket?.cancel(with: .goingAway, reason: nil); return }
         let previous = sending
         sending = Task { [weak self] in
             await previous?.value
             guard let self else { return }
             do { try await self.send(["type": "session.input_audio_buffer.append", "audio": data.base64EncodedString()]); self.queue.async { self.sentBytes += data.count } }
-            catch { self.onStatus?("Live network interrupted · local recording continues.") }
+            catch { self.onStatus?("Live network interrupted, local recording continues.") }
             self.queue.async { self.queuedBytes -= data.count }
         }
     }
@@ -303,7 +295,7 @@ final class TranslationStream: @unchecked Sendable {
             drained = await withCheckedContinuation { continuation in self.queue.async { continuation.resume(returning: self.closed || self.dropped) } }
             if drained { break }; try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        if !drained { onStatus?("Recording saved · live translation finalization timed out. Generate MoM to transcribe the full audio.") }
+        if !drained { onStatus?("Recording saved, live translation finalization timed out. Generate MoM to transcribe the full audio.") }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in queue.async { self.publish(); if CommandLine.arguments.contains("--test-providers") { print("Live diagnostics: converted=\(self.convertedBytes), sent=\(self.sentBytes), events=\(self.seenEvents.sorted())") }; continuation.resume() } }
         socket?.cancel(with: .normalClosure, reason: nil); receiving?.cancel()
     }
@@ -312,7 +304,7 @@ final class TranslationStream: @unchecked Sendable {
 extension APIClient {
     func transcribe(_ wav: Data, model: String, provider: Provider) async throws -> String {
         guard let base = provider.base else { throw RecorderError.message(Endpoints.missingText) }
-        let key = try Secrets.read(provider.account)
+        let key = Secrets.read(provider.account)
         guard !key.isEmpty else { throw RecorderError.message("Add the \(provider.account) key in Settings.") }
         let boundary = "MeetRecorder-" + UUID().uuidString
         var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n\(model)\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
@@ -373,7 +365,7 @@ final class GatewayLiveTranslation: @unchecked Sendable {
     private func enqueue(_ speaker: String) {
         guard let data = buffers[speaker], !data.isEmpty else { return }
         buffers[speaker] = Data()
-        guard jobs < 3 else { DispatchQueue.main.async { self.onStatus?("Server is behind · some live captions skipped. Full audio is retained.") }; return }
+        guard jobs < 3 else { DispatchQueue.main.async { self.onStatus?("Server is behind, some live captions skipped. Full audio is retained.") }; return }
         // Skip silent batches rather than asking ASR to invent speech.
         let audible = data.withUnsafeBytes { raw -> Bool in
             let values = raw.bindMemory(to: Int16.self)
@@ -392,7 +384,7 @@ final class GatewayLiveTranslation: @unchecked Sendable {
                     let entry = LiveEntry(id: UUID().uuidString, seconds: seconds, speaker: speaker, original: text, translated: translation)
                     DispatchQueue.main.async { self.onEntry?(entry) }
                 }
-            } catch { DispatchQueue.main.async { self.onStatus?(error.localizedDescription + " · recording continues locally.") } }
+            } catch { DispatchQueue.main.async { self.onStatus?(error.localizedDescription + ". Recording continues locally.") } }
             self.queue.async { self.jobs -= 1 }
         }
     }

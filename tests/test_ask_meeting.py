@@ -149,7 +149,7 @@ class AskOneQuestion(unittest.TestCase):
     def test_the_fallback_provider_is_used_once_and_recorded(self):
         self.configure()
         mom_pipeline.provider_chain = lambda kind, primary, model, credentials: [
-            ('gateway', 'unit-llm'), ('openai', 'gpt-4.1-mini')]
+            ('gateway', 'unit-llm'), ('openai', 'gpt-6.1-terra')]
         calls = self.fake_remote([ProviderUnavailable('gateway is unavailable (HTTP 503).'),
                                   {'answered': True, 'answer': '42,000 baht a month.', 'quotes': []}])
         mom_pipeline.run_question(self.args)

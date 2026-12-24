@@ -86,14 +86,14 @@ class EndpointsFile(EndpointCase):
 
     def test_the_openai_text_model_has_a_public_default(self):
         _, models = remote_api.endpoints()
-        self.assertEqual(models['llm']['openai'], 'gpt-4.1-mini',
+        self.assertEqual(models['llm']['openai'], 'gpt-6.1-terra',
                          'a fresh endpoints.json should still produce a working OpenAI request')
 
     def test_an_absent_file_leaves_the_gateway_unconfigured(self):
         remote_api.ENDPOINTS_PATH = self.dir / 'absent.json'
         bases, models = remote_api.endpoints()
         self.assertFalse(bases.get('gateway'), 'a missing file must not invent a gateway URL')
-        self.assertEqual(models['llm']['openai'], 'gpt-4.1-mini', 'OpenAI must keep working without the file')
+        self.assertEqual(models['llm']['openai'], 'gpt-6.1-terra', 'OpenAI must keep working without the file')
 
 
 class RequestShape(EndpointCase):
@@ -181,7 +181,7 @@ class ProviderChain(EndpointCase):
 
     def test_the_text_chain_uses_the_public_openai_model(self):
         self.assertEqual(self.chain('llm', 'gateway', 'unit-llm', config={'fallbackOpenAI': True}),
-                         [('gateway', 'unit-llm'), ('openai', 'gpt-4.1-mini')])
+                         [('gateway', 'unit-llm'), ('openai', 'gpt-6.1-terra')])
 
     def test_a_saved_per_provider_model_beats_the_config_default(self):
         chain = self.chain('asr', 'gateway', 'unit-asr',

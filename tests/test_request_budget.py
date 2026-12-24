@@ -24,7 +24,7 @@ from remote_api import BudgetExhausted, ProviderUnavailable, RequestBudget, Remo
 
 CONFIG = {'gateway': 'https://gateway.example.test/v1',
           'models': {'asr': {'gateway': 'unit-asr', 'openai': 'unit-openai-asr'},
-                     'llm': {'gateway': 'unit-llm', 'openai': 'gpt-4.1-mini'}}}
+                     'llm': {'gateway': 'unit-llm', 'openai': 'gpt-6.1-terra'}}}
 BLOCK_PAGE = b'<!DOCTYPE html><html><title>Attention Required!</title></html>'
 FAKE_SHUTIL = types.SimpleNamespace(which=lambda _name: 'ffmpeg')
 
